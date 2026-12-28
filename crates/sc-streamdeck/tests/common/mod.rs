@@ -43,6 +43,9 @@ pub const PATIENCE: Duration = Duration::from_secs(5);
 
 pub const QUIET: Duration = Duration::from_millis(400);
 
+const STEP: Duration = Duration::from_millis(50);
+const EVENTUALLY: Duration = Duration::from_secs(20);
+
 /// How the plugin under test is built; by default it finds no game profile.
 #[derive(Default)]
 pub struct Setup {
@@ -81,6 +84,12 @@ impl FakeApp {
             })
             .collect();
         FakeApp::start_reporting(Value::Array(devices), setup).await
+    }
+
+    pub async fn start_with_grid(device: &str, device_type: u32, grid: (u32, u32)) -> Self {
+        let mut info = device_info(device_type, grid);
+        info["id"] = json!(device);
+        FakeApp::start_reporting(json!([info]), Setup::default()).await
     }
 
     async fn start_reporting(devices: Value, setup: Setup) -> Self {
@@ -248,6 +257,15 @@ impl FakeApp {
         .await;
     }
 
+    pub async fn device_did_change(&mut self, device: &str, device_type: u32, grid: (u32, u32)) {
+        self.send(json!({
+            "event": "deviceDidChange",
+            "device": device,
+            "deviceInfo": device_info(device_type, grid),
+        }))
+        .await;
+    }
+
     pub async fn application_did_launch(&mut self, application: &str) {
         self.send(json!({
             "event": "applicationDidLaunch",
@@ -270,15 +288,35 @@ impl FakeApp {
     }
 
     pub async fn will_appear(&mut self, action: &str, context: &str, settings: Value) {
+        self.appear(DEVICE, &FakeKey::new(action, context, settings))
+            .await;
+    }
+
+    pub async fn will_disappear(&mut self, action: &str, context: &str) {
+        self.disappear(DEVICE, &FakeKey::new(action, context, json!({})))
+            .await;
+    }
+
+    async fn appear(&mut self, device: &str, key: &FakeKey) {
+        self.key_visibility("willAppear", device, key, key.settings.clone())
+            .await;
+    }
+
+    async fn disappear(&mut self, device: &str, key: &FakeKey) {
+        self.key_visibility("willDisappear", device, key, json!({}))
+            .await;
+    }
+
+    async fn key_visibility(&mut self, event: &str, device: &str, key: &FakeKey, settings: Value) {
         self.send(json!({
-            "event": "willAppear",
-            "action": action,
-            "context": context,
-            "device": DEVICE,
+            "event": event,
+            "action": key.action,
+            "context": key.context,
+            "device": device,
             "payload": {
-                "controller": "Keypad",
+                "controller": if key.dial { "Encoder" } else { "Keypad" },
                 "coordinates": { "column": 0, "row": 0 },
-                "isInMultiAction": false,
+                "isInMultiAction": key.nested,
                 "settings": settings,
                 "state": 0,
             },
@@ -286,21 +324,96 @@ impl FakeApp {
         .await;
     }
 
-    pub async fn will_disappear(&mut self, action: &str, context: &str) {
-        self.send(json!({
-            "event": "willDisappear",
-            "action": action,
-            "context": context,
-            "device": DEVICE,
-            "payload": {
-                "controller": "Keypad",
-                "coordinates": { "column": 0, "row": 0 },
-                "isInMultiAction": false,
-                "settings": {},
-                "state": 0,
-            },
-        }))
-        .await;
+    /// Turns `deck` to `page`, or away from its StarDeck profile.
+    pub async fn turn(&mut self, deck: &mut FakeDeck, page: Option<usize>) {
+        if let Some(old) = deck.showing.take() {
+            for key in &deck.pages[old] {
+                self.disappear(&deck.device, key).await;
+            }
+        }
+        if let Some(new) = page {
+            for key in &deck.pages[new] {
+                self.appear(&deck.device, key).await;
+            }
+        }
+        deck.showing = page;
+    }
+
+    /// Does what the app does with a `switchToProfile`: a page that is missing reloads the current one.
+    async fn open(&mut self, deck: &mut FakeDeck, page: usize) {
+        let page = if page < deck.pages.len() {
+            page
+        } else {
+            deck.showing.unwrap_or(0)
+        };
+        self.turn(deck, Some(page)).await;
+    }
+
+    /// Plays until `done` accepts the commands seen so far, then for [`QUIET`] longer.
+    pub async fn play_until(
+        &mut self,
+        decks: &mut [&mut FakeDeck],
+        done: impl Fn(&[Value]) -> bool,
+    ) -> Vec<Value> {
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + EVENTUALLY;
+        while !done(&seen) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "gave up waiting; saw {seen:#?}"
+            );
+            seen.extend(self.play(decks, STEP).await);
+        }
+        seen.extend(self.play(decks, QUIET).await);
+        seen
+    }
+
+    /// Answers page switches and saves key settings for `decks`; returns every command seen.
+    pub async fn play(&mut self, decks: &mut [&mut FakeDeck], window: Duration) -> Vec<Value> {
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + window;
+        while let Ok(message) = tokio::time::timeout_at(deadline, self.socket.next()).await {
+            let command: Value = match message {
+                Some(Ok(Message::Text(text))) => {
+                    serde_json::from_str(&text.to_string()).expect("JSON")
+                }
+                Some(Ok(_)) => continue,
+                other => panic!("the plugin closed the socket: {other:?}"),
+            };
+            for deck in decks.iter_mut() {
+                if command["event"] == "setSettings" {
+                    deck.save(&command);
+                } else if is_switch_to_profile(&command, &deck.device) {
+                    match command["payload"]["page"].as_u64() {
+                        Some(page) => {
+                            self.open(deck, usize::try_from(page).expect("a page"))
+                                .await;
+                        }
+                        None => self.turn(deck, None).await,
+                    }
+                }
+            }
+            seen.push(command);
+        }
+        seen
+    }
+
+    pub async fn press(&mut self, deck: &FakeDeck, context: &str) {
+        let key = deck.key(context);
+        for event in ["keyDown", "keyUp"] {
+            self.send(json!({
+                "event": event,
+                "action": key.action,
+                "context": key.context,
+                "device": deck.device,
+                "payload": {
+                    "coordinates": { "column": 0, "row": 0 },
+                    "isInMultiAction": key.nested,
+                    "settings": key.settings,
+                },
+            }))
+            .await;
+        }
     }
 
     /// TODO(verify): payload from the docs; sends only fields the plugin reads, no `userDesiredState`.
@@ -412,6 +525,99 @@ impl FakeApp {
     }
 }
 
+/// A key or dial as the app stores it.
+#[derive(Clone, Debug)]
+pub struct FakeKey {
+    pub action: String,
+    pub context: String,
+    pub settings: Value,
+    pub nested: bool,
+    pub dial: bool,
+}
+
+impl FakeKey {
+    pub fn new(action: &str, context: &str, settings: Value) -> Self {
+        Self {
+            action: action.to_owned(),
+            context: context.to_owned(),
+            settings,
+            nested: false,
+            dial: false,
+        }
+    }
+}
+
+/// A deck whose pages the player can add to; `showing` is `None` while it shows another profile.
+#[derive(Debug)]
+pub struct FakeDeck {
+    pub device: String,
+    pub profile: &'static str,
+    pub names: &'static [&'static str],
+    pub pages: Vec<Vec<FakeKey>>,
+    pub showing: Option<usize>,
+}
+
+impl FakeDeck {
+    /// The shipped profile for this deck, with one Game key on each page.
+    pub fn new(device: &str, device_type: u32, (columns, rows): (u32, u32)) -> Self {
+        let mut supervisor = sc_streamdeck::profiles::ProfileSupervisor::new();
+        supervisor.attach(
+            device,
+            sc_streamdeck::profiles::DeckKind {
+                device_type: sd_protocol::DeviceType(device_type),
+                size: sd_protocol::DeviceSize { columns, rows },
+            },
+        );
+        let view = supervisor.page_views()[device];
+        let pages = (0..view.names.len())
+            .map(|page| {
+                vec![FakeKey::new(
+                    STATUS,
+                    &format!("{device}-{}-{page}", view.profile),
+                    json!({ "sd_profile": view.profile, "sd_page": page }),
+                )]
+            })
+            .collect();
+        Self {
+            device: device.to_owned(),
+            profile: view.profile,
+            names: view.names,
+            pages,
+            showing: None,
+        }
+    }
+
+    pub fn official(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn page_named(&self, name: &str) -> usize {
+        self.names
+            .iter()
+            .position(|page| *page == name)
+            .expect("the profile has this page")
+    }
+
+    pub fn key(&self, context: &str) -> &FakeKey {
+        self.pages
+            .iter()
+            .flatten()
+            .find(|key| key.context == context)
+            .expect("the deck has this key")
+    }
+
+    fn save(&mut self, command: &Value) {
+        let key = self
+            .pages
+            .iter_mut()
+            .flatten()
+            .find(|key| command["context"] == key.context.as_str());
+        if let Some(key) = key {
+            key.settings = command["payload"].clone();
+        }
+    }
+}
+
 pub fn bundle() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -432,6 +638,14 @@ pub fn is_set_image(command: &Value, context: &str) -> bool {
 
 pub fn is_switch_to_profile(command: &Value, device: &str) -> bool {
     command["event"] == "switchToProfile" && command["device"] == device
+}
+
+fn device_info(device_type: u32, (columns, rows): (u32, u32)) -> Value {
+    json!({
+        "name": "A deck",
+        "size": { "columns": columns, "rows": rows },
+        "type": device_type,
+    })
 }
 
 pub fn profile_of(command: &Value) -> &str {

@@ -60,6 +60,12 @@ impl View {
         }
     }
 
+    /// The view the key starts on.
+    #[must_use]
+    pub fn from_settings(settings: &Json) -> Self {
+        Self::parse(style::text(settings, keys::VIEW))
+    }
+
     /// The view a press steps to.
     #[must_use]
     pub fn next(self) -> Self {
@@ -117,6 +123,15 @@ impl Shown {
             Shown::Paused => Some("PAUSED"),
             Shown::Starting => Some("STARTING"),
             Shown::InGame | Shown::Stale | Shown::Offline => None,
+        }
+    }
+
+    /// The view drawn in this state when the key is on `chosen`.
+    fn view(self, chosen: View) -> View {
+        if self == Shown::InGame {
+            chosen
+        } else {
+            View::Emblem
         }
     }
 
@@ -217,7 +232,7 @@ impl GameKeyStyle {
         use super::keys as game_keys;
         let (low_fps, low_seconds) = low_of(settings);
         Self {
-            view: View::parse(style::text(settings, keys::VIEW)),
+            view: View::from_settings(settings),
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped first
             window: style::number(settings, game_keys::WINDOW)
                 .map_or(WINDOW_SECONDS, |seconds| seconds.clamp(5.0, 300.0) as u32),
@@ -260,7 +275,7 @@ impl Press {
         if style::text(settings, crate::press::keys::PRESS_KIND) == Some("reconnect") {
             Press::Reconnect
         } else {
-            Press::Cycle(View::parse(style::text(settings, keys::VIEW)))
+            Press::Cycle(View::from_settings(settings))
         }
     }
 }
@@ -295,11 +310,7 @@ impl Scene {
         inputs: Inputs,
     ) -> Self {
         let shown = Shown::of(watch, ctx, inputs.starting);
-        let view = if shown == Shown::InGame {
-            inputs.chosen.unwrap_or(style.view)
-        } else {
-            View::Emblem
-        };
+        let view = shown.view(inputs.chosen.unwrap_or(style.view));
         let (threshold, seconds) = style.low();
         let low = view == View::Fps && is_low(watch, threshold, seconds).is_some();
         let effect = style.effects.of(shown);
@@ -394,6 +405,22 @@ pub fn picture(style: &GameKeyStyle, face: &Face, scene: &Scene, watch: &Watch) 
     svg
 }
 
+/// Whether the key draws its own band; `inputs.chosen` is the view it is on, `None` the emblem.
+#[must_use]
+pub fn has_own_band(watch: &Watch, ctx: &RenderContext<'_>, inputs: Inputs) -> bool {
+    let shown = Shown::of(watch, ctx, inputs.starting);
+    let view = shown.view(inputs.chosen.unwrap_or_default());
+    banded(shown, view, inputs.demo)
+}
+
+fn banded(shown: Shown, view: View, demo: bool) -> bool {
+    shown.word().is_some() || shown == Shown::Stale || demo_band(shown, view, demo)
+}
+
+fn demo_band(shown: Shown, view: View, demo: bool) -> bool {
+    demo && view == View::Emblem && shown.word().is_none() && shown != Shown::Stale
+}
+
 fn emblem_face(svg: &mut Svg, style: &GameKeyStyle, scene: &Scene, hue: Rgb, theme: &Theme) {
     let grey = theme.get(Role::Absent);
     let (ink, word) = match scene.shown {
@@ -408,9 +435,12 @@ fn emblem_face(svg: &mut Svg, style: &GameKeyStyle, scene: &Scene, hue: Rgb, the
         ),
         shown => (hue, shown.word().map(|_| hue)),
     };
-    let demo_band = scene.demo && scene.shown.word().is_none() && scene.shown != Shown::Stale;
-    let banded = word.is_some() || demo_band || scene.shown == Shown::Stale;
-    let (size, top) = if banded { (80.0, 18.0) } else { (96.0, 24.0) };
+    let demo_band = demo_band(scene.shown, scene.view, scene.demo);
+    let (size, top) = if banded(scene.shown, scene.view, scene.demo) {
+        (80.0, 18.0)
+    } else {
+        (96.0, 24.0)
+    };
     emblem(svg, ink, size, top);
     if let (Some(text), Some(color)) = (scene.shown.word(), word) {
         band(svg, text, color);
@@ -773,6 +803,29 @@ mod tests {
         )
         .expect("draws");
         assert_ne!(stale.commands, fresh.commands);
+    }
+
+    #[test]
+    fn the_key_reports_the_band_it_draws() {
+        for view in [View::Emblem, View::Fps] {
+            for demo in [false, true] {
+                for (shown, watch, ctx, starting) in states() {
+                    let inputs = Inputs {
+                        starting,
+                        demo,
+                        chosen: Some(view),
+                    };
+                    let tag_only = shown == Shown::InGame && view == View::Fps;
+                    let expected =
+                        shown.word().is_some() || shown == Shown::Stale || (demo && !tag_only);
+                    assert_eq!(
+                        has_own_band(&watch, &ctx, inputs),
+                        expected,
+                        "{shown:?} {view:?} {demo}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

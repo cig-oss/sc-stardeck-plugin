@@ -349,3 +349,85 @@ async fn a_page_the_deck_reports_is_not_switched_to_again() {
 
     app.shutdown().await;
 }
+
+const DEVICE_TYPE_MOBILE: u32 = 3;
+const DEVICE_TYPE_VIRTUAL: u32 = 11;
+
+async fn profile_opened_on(device_type: u32, grid: (u32, u32)) -> Vec<String> {
+    let game = game_holding(vec![piloting()]).await;
+    let mut app = FakeApp::start_with_grid(DEVICE_A, device_type, grid).await;
+    app.send_global_settings_json(settings(&game.addr().to_string(), true))
+        .await;
+    app.will_appear(STATUS, KEY, json!({})).await;
+    let seen = app.collect_for(SETTLE).await;
+    app.shutdown().await;
+    switches(&seen)
+        .into_iter()
+        .map(|(_, profile, _)| profile)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_eight_by_four_mobile_opens_the_eight_by_four_profile() {
+    assert_eq!(
+        profile_opened_on(DEVICE_TYPE_MOBILE, (8, 4)).await,
+        [manifest_name("StarDeck Mobile 8x4")]
+    );
+}
+
+#[tokio::test]
+async fn an_eight_by_four_virtual_deck_opens_the_eight_by_four_profile() {
+    assert_eq!(
+        profile_opened_on(DEVICE_TYPE_VIRTUAL, (8, 4)).await,
+        [manifest_name("StarDeck Virtual 8x4")]
+    );
+}
+
+#[tokio::test]
+async fn a_mobile_resized_while_it_shows_stardeck_moves_to_the_profile_that_fits() {
+    let game = game_holding(vec![piloting()]).await;
+    let mut app = FakeApp::start_with_grid(DEVICE_A, DEVICE_TYPE_MOBILE, (5, 3)).await;
+    app.send_global_settings_json(settings(&game.addr().to_string(), true))
+        .await;
+    app.will_appear(
+        STATUS,
+        KEY,
+        json!({ "sd_profile": "StarDeck Mobile", "sd_page": 0 }),
+    )
+    .await;
+    let before = app.collect_for(SETTLE).await;
+    assert!(switches(&before).is_empty(), "{:?}", switches(&before));
+
+    app.device_did_change(DEVICE_A, DEVICE_TYPE_MOBILE, (8, 4))
+        .await;
+    let after = app.collect_for(SETTLE).await;
+    assert_eq!(
+        switches(&after),
+        [(DEVICE_A, manifest_name("StarDeck Mobile 8x4"), Some(0))]
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_resize_with_no_game_and_auto_switch_off_keeps_the_page_in_the_profile_that_fits() {
+    let mut app = FakeApp::start_with_grid(DEVICE_A, DEVICE_TYPE_VIRTUAL, (8, 4)).await;
+    app.send_global_settings_json(settings("127.0.0.1:1", false))
+        .await;
+    app.will_appear(
+        STATUS,
+        KEY,
+        json!({ "sd_profile": "StarDeck Virtual 8x4", "sd_page": 1 }),
+    )
+    .await;
+    for grid in [(7, 4), (6, 4), (5, 4), (5, 3)] {
+        app.device_did_change(DEVICE_A, DEVICE_TYPE_VIRTUAL, grid)
+            .await;
+    }
+
+    let after = app.collect_for(SETTLE).await;
+    assert_eq!(
+        switches(&after),
+        [(DEVICE_A, manifest_name("StarDeck Virtual 5x3"), Some(1))]
+    );
+    app.shutdown().await;
+}

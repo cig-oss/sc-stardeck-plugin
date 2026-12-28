@@ -5,8 +5,9 @@ running game, such as speed, altitude, fuel, shields and your CrimeStat. A key p
 back to the game. On a Stream Deck + or + XL, the dials and the touch strip show flight
 instruments, your ship, navigation and missions.
 
-StarDeck connects only to the game on your own PC. It uses no server and no account, and it sends
-no data off your PC.
+StarDeck connects to the game on your own PC, unless you set it to use a
+[game on another computer](#game-on-another-computer). It uses no server and no account, and it
+sends no data to any computer except the one that runs the game.
 
 StarDeck is a native program written in Rust, and it is light on your PC. One small process drives
 every Stream Deck attached to your PC at the same time, each deck with its own profile and pages. It
@@ -14,6 +15,20 @@ uses little memory and processor time, and it needs no Node.js or other runtime.
 
 This is the source repository for the plugin. To use StarDeck, download and install it from the
 Elgato Marketplace.
+
+## Star Citizen and the Star Citizen SDK
+
+[Star Citizen](https://robertsspaceindustries.com) is a space game by Cloud Imperium Games.
+StarDeck is part of the Star Citizen SDK, the developer kit for the game. It reads the game through
+the SDK's telemetry service and its Rust crates.
+
+Join the project:
+
+- To play Star Citizen and join its community, go to the official site,
+  [robertsspaceindustries.com](https://robertsspaceindustries.com).
+- To build your own tools for the game, go to the developer site,
+  [developers.robertsspaceindustries.com](https://developers.robertsspaceindustries.com).
+- To improve StarDeck, open an issue or a pull request in this repository.
 
 ## Requirements
 
@@ -75,6 +90,10 @@ StarDeck has one profile for each Stream Deck model, named "StarDeck <model>". T
 Stream Deck +, + XL, XL, MK.2, Mini, Neo, Mobile, Galleon and Virtual Stream Deck. Only the Stream
 Deck + profile is tested on hardware.
 
+Stream Deck Mobile and Virtual Stream Deck have a profile for each of these grids: 8x4, 5x3, 3x4 and
+3x2. StarDeck opens the largest one that fits the grid you set, and changes it when you resize the
+grid. The Stream Deck app asks before it installs a profile for a new grid.
+
 The pages are PILOT, SHIP, WEP (ship weapons), IFCS (ship flight control), SELF, SOCIAL, MINE,
 SALV and SCAN. Only the + XL and XL have WEP and IFCS. The Stream Deck + has PILOT, SELF, MINE,
 SALV and SCAN.
@@ -90,7 +109,58 @@ To change these pages, the switch delays or which decks switch, open **Global Pl
 > Profiles**. A page that you open yourself stays open until your situation changes. You can make it
 return after a time, or stay until you turn automatic switching off and on again.
 
-When the game starts, StarDeck connects to it and can open the StarDeck profile on each deck.
+You can add pages of your own to a StarDeck profile. A page tab opens one by its number. For
+automatic switching, choose "Your page 1" to "Your page 5" in the same settings.
+
+- Add your pages after the official ones. If you insert, move or delete a page before them, their
+  numbers change.
+- **If you use more than one deck, add the same pages in the same order on each one.** The automatic
+  switching settings apply to all decks: "Your page 1" opens the first page you added on every deck,
+  even if those pages are different.
+- A deck without that page opens an official page instead. For example, the **On foot** setting opens
+  On Foot.
+- To stop automatic switching on a deck, untick that deck in the settings.
+- Put at least one StarDeck key on each added page, such as a page tab. StarDeck uses it to
+  recognise the page.
+- To change the keys of an official page, edit that page. You do not need an added page.
+
+When the game starts, StarDeck connects to it and can open the StarDeck profile on each deck. When
+the game exits, each deck that StarDeck switched returns to its previous profile.
+
+## Game on another computer
+
+The game can run on one PC and the Stream Deck on another. Install StarDeck on the PC that has the
+Stream Deck.
+
+On the PC that runs the game:
+
+1. Add the telemetry lines from [Requirements](#requirements) to `user.cfg`.
+2. In the game, open **Options > Comms**. Set **Local Services Access** to allow other computers.
+3. Copy the telemetry passphrase from the same page.
+
+On the PC that has the Stream Deck, select any StarDeck key and open **Global Plugin Settings**:
+
+1. Tick **Game is on another computer**.
+2. In **Host**, enter the IP address or the name of the game PC, such as `192.168.1.20` or
+   `GAMING-PC`.
+3. Leave **Port** at 2942, unless the game uses another port.
+4. Paste the passphrase into **Passphrase**.
+
+**The passphrase and the telemetry cross the network unencrypted.** Use a network you trust.
+
+Some features need the game on the same PC. While the game is on another computer:
+
+- **Passphrase:** StarDeck uses only the passphrase that you enter. It doesn't read one from a game
+  profile. If your keys show **PASSPHRASE** and you correct it on the game PC, press the Game key to
+  try again.
+- **Game start and exit:** StarDeck still connects by itself after the game starts. It doesn't open
+  its profile when the game starts, and it doesn't return a deck to its previous profile when the
+  game exits. Open the StarDeck profile yourself. Its pages still change with what your character
+  is doing. After a page change, the Stream Deck app's Smart Profiles can stay blocked on that deck.
+- **Keyboard shortcuts:** StarDeck sends none. A key or dial that is set to send one shows an
+  **INOP** band while the game is connected. On a dial, the band says **PUSH INOP** or **TURN INOP**
+  when only that gesture is blocked. Use a game action instead. Your saved shortcuts work again when
+  you clear the box.
 
 ## About this repository
 
@@ -228,16 +298,18 @@ game for the actions it accepts (`ListTriggerableActions`) and uses that list.
 
 ## Privacy, limits and support
 
-- **Data:** StarDeck reads telemetry from the game's local service on your PC (loopback only).
-  It sends a game action only when you press a key or turn a dial. A key that changes on its own
-  changes only its picture, and never sends an action. Telemetry stays on your PC and your
-  Stream Deck. StarDeck sends nothing to any server, keeps no history on disk, and never writes
-  the passphrase to the log.
+- **Data:** StarDeck reads telemetry from the game's own service. By default, it connects only to
+  the game on your PC (loopback), and telemetry stays on your PC and your Stream Deck. If you set a
+  game on another computer, the passphrase, the telemetry and your game actions cross the network
+  between the two computers, unencrypted. StarDeck sends a game action only when you press a key or
+  turn a dial. A key that changes on its own changes only its picture, and never sends an action.
+  StarDeck sends nothing to any other server, keeps no history on disk, and never writes the
+  passphrase to the log.
 - **Settings:** the Stream Deck app stores your key and plugin settings, the passphrase
   included. Remove the plugin in the Stream Deck app to delete them.
 - **Limits:** StarDeck shows only what the game sends, and only while the telemetry service is
-  on. Keyboard shortcut keys work on Windows only. Profiles for decks other than the Stream
-  Deck + aren't tested on hardware.
+  on. Keyboard shortcut keys work on Windows only, and only with the game on the same PC.
+  Profiles for decks other than the Stream Deck + aren't tested on hardware.
 - **Support:** report problems in the [issue tracker](https://github.com/cig-oss/sc-stardeck-plugin/issues).
   Don't post your passphrase or other private details in an issue. For privacy questions, see
   the [RSI Privacy Policy](https://robertsspaceindustries.com/privacy) or contact RSI Support.

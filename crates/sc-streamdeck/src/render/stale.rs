@@ -1,5 +1,7 @@
 //! Greys, dims and badges a finished key or dial picture as STALE, like the stale lamps.
 
+use std::fmt::Display;
+
 use tiny_skia::{Pixmap, PremultipliedColorU8, Transform};
 
 use super::svg::{Svg, BEZEL, SIZE};
@@ -51,7 +53,7 @@ pub fn apply(pixmap: &mut Pixmap, veil: Veil) -> Result<(), RenderError> {
 pub const BAND_TOP: f32 = SIZE - BEZEL - BAR;
 
 /// The bar along the key's bottom edge that carries a state word, as STALE draws it.
-pub fn band(svg: &mut Svg, word: &str, text: impl std::fmt::Display) {
+pub fn band(svg: &mut Svg, word: &str, text: impl Display) {
     svg.begin_bezel_clip();
     svg.raw(&format!(
         r##"<rect x="0" y="{BAND_TOP}" width="144" height="40" fill="{BAR_FILL}"/><rect x="0" y="{BAND_TOP}" width="144" height="2" fill="{BAR_EDGE}"/>"##
@@ -67,7 +69,11 @@ pub fn band(svg: &mut Svg, word: &str, text: impl std::fmt::Display) {
 
 pub fn apply_dial(pixmap: &mut Pixmap, veil: Veil) -> Result<(), RenderError> {
     grey(pixmap);
+    dial_band(pixmap, veil.word())
+}
 
+/// The bar along a dial picture's bottom edge that carries a state word.
+pub fn dial_band(pixmap: &mut Pixmap, word: &str) -> Result<(), RenderError> {
     let (width, height) = (pixmap.width(), pixmap.height());
     #[allow(clippy::cast_precision_loss)] // a dial segment
     let (w, h) = (width as f32, height as f32);
@@ -86,7 +92,7 @@ pub fn apply_dial(pixmap: &mut Pixmap, veil: Veil) -> Result<(), RenderError> {
         w / 2.0,
         h - 6.0,
         font::family(),
-        veil.word()
+        super::escape(word)
     ));
     let tree = parse_svg(badge.finish_sized(width, height).as_str())?;
     resvg::render(&tree, Transform::identity(), &mut pixmap.as_mut());
@@ -97,9 +103,9 @@ const DIAL_BAR: f32 = 20.0;
 pub const DIAL_ABOVE_BAR: f32 = 0.8;
 pub const DIAL_RADIUS: f32 = 9.0;
 
-const BAR_FILL: &str = "#121822";
-const BAR_EDGE: &str = "#3a4452";
-const BAR_TEXT: &str = "#7d8894";
+pub const BAR_FILL: &str = "#121822";
+pub const BAR_EDGE: &str = "#3a4452";
+pub const BAR_TEXT: &str = "#7d8894";
 
 fn grey(pixmap: &mut Pixmap) {
     for pixel in pixmap.pixels_mut() {

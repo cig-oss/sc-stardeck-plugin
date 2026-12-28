@@ -31,7 +31,7 @@ const _: () = assert!(
     "FRAMES must give the render phase a real window after BASELINE"
 );
 
-#[ignore = "a 78 s stress test; run with --ignored before packaging"]
+#[ignore = "an optional throughput measurement; run with --ignored"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thousand_frames_a_second_saturates_without_desyncing_or_skewing() {
     for field in VARYING_FIELDS {

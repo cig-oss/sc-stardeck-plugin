@@ -26,6 +26,19 @@ const CONTROLS: &[&str] = &[
     r#"id="global-mining-page" data-global="profile_mining_page" data-pages="" data-default="Mining""#,
     r#"id="global-salvage-page" data-global="profile_salvage_page" data-pages="" data-default="Salvage""#,
     r#"id="global-scanning-page" data-global="profile_scanning_page" data-pages="" data-default="Scanning""#,
+    r#"id="global-flight-page-added" hidden"#,
+    r#"id="global-space-page-added" hidden"#,
+    r#"id="global-crew-page-added" hidden"#,
+    r#"id="global-gunner-page-added" hidden"#,
+    r#"id="global-on-foot-page-added" hidden"#,
+    r#"id="global-eva-page-added" hidden"#,
+    r#"id="global-mining-page-added" hidden"#,
+    r#"id="global-salvage-page-added" hidden"#,
+    r#"id="global-scanning-page-added" hidden"#,
+    r#"<div data-show-when="nav_kind=">"#,
+    r#"id="nav-page-hint" hidden"#,
+    r#"id="nav-kind" data-setting="nav_kind""#,
+    r#"id="nav-page" data-setting="nav_page""#,
     r#"id="global-submodes-crew" data-global="profile_submodes_from_crew" data-type="bool""#,
     r#"id="global-switch-delay" data-global="profile_switch_delay" data-type="number" min="0" max="5" step="0.1""#,
     r#"id="global-altitude-delay" data-global="profile_altitude_delay" data-type="number" min="0" max="10" step="0.1""#,
@@ -47,6 +60,13 @@ const CONTROLS: &[&str] = &[
     r##"id="global-theme-face" data-global="theme_face" value="#0a1220""##,
     r##"id="global-theme-absent" data-global="theme_absent" value="#4f6378""##,
     r#"id="global-theme-reset""#,
+    r#"id="global-remote" data-global="remote_enabled" data-type="bool""#,
+    r#"id="global-remote-setup" data-global-show-when="remote_enabled=true" hidden"#,
+    r#"id="global-host" data-global="host" data-type="host""#,
+    r#"id="global-host-error""#,
+    r#"id="global-port" data-global="port" data-type="number" min="1" max="65535" step="1" data-whole data-default="2942""#,
+    r#"id="global-passphrase-from-game-remote" data-remote-only hidden"#,
+    r#"id="global-profile-on-launch-remote" data-remote-only hidden"#,
 ];
 
 #[test]
@@ -90,6 +110,49 @@ fn the_globals_harness_models_options_that_exist() {
     }
 }
 
+/// A list of hosts `tests/pi/globals.js` spells in JSON.
+fn harness_hosts(name: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi/globals.js");
+    let js = std::fs::read_to_string(&path).expect("tests/pi/globals.js reads");
+    let (_, rest) = js
+        .split_once(&format!("const {name} = "))
+        .unwrap_or_else(|| panic!("globals.js has no {name}"));
+    let (list, _) = rest.split_once(';').expect("the list ends");
+    serde_json::from_str(list).unwrap_or_else(|error| panic!("{name} is not JSON: {error}"))
+}
+
+#[test]
+fn the_plugin_takes_the_hosts_the_inspector_takes() {
+    for (name, good) in [("GOOD_HOSTS", true), ("BAD_HOSTS", false)] {
+        for host in harness_hosts(name) {
+            let saved = serde_json::json!({ "remote_enabled": true, "host": host });
+            let (_, complaints) = sc_streamdeck::settings::GlobalSettings::parse(&saved);
+            assert_eq!(complaints.is_empty(), good, "{host}: {complaints:?}");
+        }
+    }
+}
+
+#[test]
+fn every_shortcut_field_says_when_it_cannot_reach_the_game() {
+    const HINT: &str = "<p class=\"hint\" data-remote-only hidden>Not available while the game is \
+                        on another computer. Use a game action instead.</p>";
+    let html = read("pi.html");
+    let mut fields = 0;
+    for (setting, condition) in [
+        ("press_keys", "press_kind=keys"),
+        ("turn_right_keys", "turn_kind=keys"),
+        ("turn_left_keys", "turn_kind=keys"),
+    ] {
+        let open = format!("<div data-show-when=\"{condition}\">{HINT}</div>");
+        for (at, _) in html.match_indices(&format!("data-setting=\"{setting}\"")) {
+            fields += 1;
+            let after: Vec<&str> = html[at..].lines().skip(1).take(2).map(str::trim).collect();
+            assert_eq!(after, ["</div>", open.as_str()], "{setting} at byte {at}");
+        }
+    }
+    assert_eq!(fields, 10);
+}
+
 #[test]
 fn the_profiles_panel_behaves() {
     let Ok(probe) = Command::new("node").arg("--version").output() else {
@@ -111,4 +174,12 @@ fn the_profiles_panel_behaves() {
         "the Profiles panel harness failed:\n{stdout}\n{stderr}"
     );
     print!("{stdout}");
+}
+
+#[test]
+fn a_hidden_global_row_is_not_displayed() {
+    assert!(
+        read("pi.html").contains("[data-global-show-when][hidden] { display: none; }"),
+        "`.row` sets `display`, which overrides the `hidden` attribute"
+    );
 }

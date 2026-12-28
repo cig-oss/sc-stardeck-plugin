@@ -1,0 +1,9 @@
+{
+  "device": "3d9ce4375d551ebd0630ab716161f1f2",
+  "deviceInfo": {
+    "name": "Phone",
+    "size": { "columns": 8, "rows": 4 },
+    "type": 3
+  },
+  "event": "deviceDidChange"
+}

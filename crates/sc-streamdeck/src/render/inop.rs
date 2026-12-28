@@ -1,4 +1,4 @@
-//! The INOP face a key shows when it is pressed while the game is not connected.
+//! The INOP face a key shows when its press cannot do anything.
 
 use std::sync::OnceLock;
 

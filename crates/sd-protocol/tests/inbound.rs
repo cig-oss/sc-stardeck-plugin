@@ -277,6 +277,22 @@ fn send_to_plugin_parses_documented_shape() {
 }
 
 #[test]
+fn device_did_change_parses_documented_shape() {
+    let event = parse("docs", "device_did_change.json");
+    assert_eq!(event.device(), Some("3d9ce4375d551ebd0630ab716161f1f2"));
+    let Inbound::DeviceDidChange(event) = event else {
+        panic!("expected deviceDidChange");
+    };
+    assert_eq!(
+        event.device_info.size,
+        DeviceSize {
+            columns: 8,
+            rows: 4
+        }
+    );
+}
+
+#[test]
 fn application_did_launch_parses_documented_shape() {
     let Inbound::ApplicationDidLaunch(event) = parse("docs", "application_did_launch.json") else {
         panic!("expected applicationDidLaunch");

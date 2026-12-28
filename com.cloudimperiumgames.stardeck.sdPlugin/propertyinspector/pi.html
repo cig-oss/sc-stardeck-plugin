@@ -50,8 +50,9 @@
 
     .row > .control { flex: 1 1 auto; min-width: 0; }
 
-    select, input[type="text"] {
-      width: 100%;
+    select, input[type="text"], input[type="password"] { width: 100%; }
+
+    select, input[type="text"], input[type="password"], input[type="number"] {
       box-sizing: border-box;
       padding: 4px 6px;
       border: 1px solid var(--line);
@@ -177,7 +178,7 @@
       cursor: pointer;
     }
 
-    [data-show-when][hidden] { display: none; }
+    [data-show-when][hidden], [data-global-show-when][hidden] { display: none; }
 
     #status-bar {
       margin-top: 14px;
@@ -724,6 +725,7 @@
       <label for="gauge-press-keys">Shortcut</label>
       <div class="control"><input type="text" id="gauge-press-keys" data-setting="press_keys" placeholder="Ctrl+Shift+F5"></div>
     </div>
+    <div data-show-when="press_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="press_kind=keys">Windows only. Goes to the window in focus. Ctrl, Shift or Alt plus one key, such as a letter, F1 to F24, Num0 to Num9, an arrow or PgUp.</p>
   </details>
   <details class="group">
@@ -907,6 +909,7 @@
       <label for="boost-press-keys">Shortcut</label>
       <div class="control"><input type="text" id="boost-press-keys" data-setting="press_keys" placeholder="Ctrl+Shift+F5"></div>
     </div>
+    <div data-show-when="press_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="press_kind=keys">Windows only. Goes to the window in focus. Ctrl, Shift or Alt plus one key, such as a letter, F1 to F24, Num0 to Num9, an arrow or PgUp.</p>
   </details>
   <details class="group">
@@ -1002,6 +1005,7 @@
       <label for="annunciator-press-keys">Shortcut</label>
       <div class="control"><input type="text" id="annunciator-press-keys" data-setting="press_keys" placeholder="Ctrl+Shift+F5"></div>
     </div>
+    <div data-show-when="press_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="press_kind=keys">Windows only. Goes to the window in focus. Ctrl, Shift or Alt plus one key, such as a letter, F1 to F24, Num0 to Num9, an arrow or PgUp.</p>
   </details>
   <details class="group">
@@ -1124,6 +1128,7 @@
       <label for="status-press-keys">Shortcut</label>
       <div class="control"><input type="text" id="status-press-keys" data-setting="press_keys" placeholder="Ctrl+Shift+F5"></div>
     </div>
+    <div data-show-when="press_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="press_kind=keys">Windows only. Goes to the window in focus. Ctrl, Shift or Alt plus one key, such as a letter, F1 to F24, Num0 to Num9, an arrow or PgUp.</p>
   </details>
   <details class="group">
@@ -1884,6 +1889,9 @@
     <label for="nav-page">Opens page</label>
     <div class="control"><input type="number" id="nav-page" data-setting="nav_page" min="1" max="64" step="1" placeholder="1"></div>
   </div>
+  <div data-show-when="nav_kind=">
+    <p class="hint" id="nav-page-hint" hidden></p>
+  </div>
   <div class="row" data-show-when="nav_kind=">
     <label for="nav-also">Also lit on</label>
     <div class="control"><input type="text" id="nav-also" data-setting="nav_also" placeholder="Pages, such as 5,6,7"></div>
@@ -2276,10 +2284,12 @@
       <label for="instr-turn-right-keys">Right</label>
       <div class="control"><input type="text" id="instr-turn-right-keys" data-setting="turn_right_keys" placeholder="Ctrl+Up"></div>
     </div>
+    <div data-show-when="turn_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <div class="row" data-show-when="turn_kind=keys">
       <label for="instr-turn-left-keys">Left</label>
       <div class="control"><input type="text" id="instr-turn-left-keys" data-setting="turn_left_keys" placeholder="Ctrl+Down"></div>
     </div>
+    <div data-show-when="turn_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="turn_kind=keys">Each click sends the shortcut once. Bind it to the speed limiter in the game for a throttle dial.</p>
     <p class="hint" data-show-when="turn_kind=game">A quick spin fires the action once. The game limits how often an action fires.</p>
   </details>
@@ -2298,6 +2308,7 @@
       <label for="instr-press-keys">Shortcut</label>
       <div class="control"><input type="text" id="instr-press-keys" data-setting="press_keys" placeholder="Ctrl+Shift+F5"></div>
     </div>
+    <div data-show-when="press_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="press_kind=keys">Windows only. Goes to the window in focus. Ctrl, Shift or Alt plus one key, such as a letter, F1 to F24, Num0 to Num9, an arrow or PgUp.</p>
     <div class="row" data-holdable-only hidden>
       <label for="instr-hold">Hold for</label>
@@ -2387,10 +2398,12 @@
       <label for="ssd-turn-right-keys">Right</label>
       <div class="control"><input type="text" id="ssd-turn-right-keys" data-setting="turn_right_keys" placeholder="Ctrl+Up"></div>
     </div>
+    <div data-show-when="turn_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <div class="row" data-show-when="turn_kind=keys">
       <label for="ssd-turn-left-keys">Left</label>
       <div class="control"><input type="text" id="ssd-turn-left-keys" data-setting="turn_left_keys" placeholder="Ctrl+Down"></div>
     </div>
+    <div data-show-when="turn_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="turn_kind=keys">Each click sends the shortcut once. Bind it to the speed limiter in the game for a throttle dial.</p>
     <p class="hint" data-show-when="turn_kind=game">A quick spin fires the action once. The game limits how often an action fires.</p>
   </details>
@@ -2409,6 +2422,7 @@
       <label for="ssd-press-keys">Shortcut</label>
       <div class="control"><input type="text" id="ssd-press-keys" data-setting="press_keys" placeholder="Ctrl+Shift+F5"></div>
     </div>
+    <div data-show-when="press_kind=keys"><p class="hint" data-remote-only hidden>Not available while the game is on another computer. Use a game action instead.</p></div>
     <p class="hint" data-show-when="press_kind=keys">Windows only. Goes to the window in focus. Ctrl, Shift or Alt plus one key, such as a letter, F1 to F24, Num0 to Num9, an arrow or PgUp.</p>
     <div class="row" data-holdable-only hidden>
       <label for="ssd-hold">Hold for</label>
@@ -2431,23 +2445,41 @@
 <div id="global-connection">
   <p class="subhead">Game connection</p>
   <div class="row">
-    <label></label>
-    <div class="control"><span class="checkbox"><input type="checkbox" id="global-passphrase-from-game" data-global="passphrase_from_game" data-type="bool" data-default="true" disabled><span>Read the passphrase from the game</span></span></div>
+    <label for="global-port">Port</label>
+    <div class="control"><input type="number" id="global-port" data-global="port" data-type="number" min="1" max="65535" step="1" data-whole data-default="2942" disabled></div>
   </div>
-  <p class="hint" id="global-passphrase-source" hidden></p>
+  <div class="row">
+    <label></label>
+    <div class="control"><span class="checkbox"><input type="checkbox" id="global-remote" data-global="remote_enabled" data-type="bool" disabled><span>Game is on another computer</span></span></div>
+  </div>
+  <div id="global-remote-setup" data-global-show-when="remote_enabled=true" hidden>
+    <div class="row">
+      <label for="global-host">Host</label>
+      <div class="control"><input type="text" id="global-host" data-global="host" data-type="host" autocomplete="off" spellcheck="false" placeholder="192.168.1.20 or GAMING-PC" disabled></div>
+    </div>
+    <p class="hint danger" id="global-host-error" hidden></p>
+    <p class="hint">The game must allow other computers: Options &gt; Comms, "Local Services Access".</p>
+    <p class="hint">The passphrase and telemetry cross the network unencrypted. Use a network you trust.</p>
+  </div>
   <div class="row">
     <label for="global-passphrase">Passphrase</label>
     <div class="control">
       <input type="password" id="global-passphrase" data-global="passphrase" data-type="passphrase" maxlength="200" autocomplete="off" spellcheck="false" placeholder="pilot-vanguard-missile" disabled>
     </div>
   </div>
+  <p class="hint danger" id="global-passphrase-error" hidden></p>
+  <p class="hint danger" id="global-passphrase-refused" hidden>Wrong or missing passphrase. Copy it from Options &gt; Comms in the game.</p>
+  <p class="hint">Find it in the game under Options &gt; Comms.</p>
   <div class="row">
     <label></label>
     <div class="control"><span class="checkbox"><input type="checkbox" id="global-passphrase-show"><span>Show the passphrase</span></span></div>
   </div>
-  <p class="hint danger" id="global-passphrase-error" hidden></p>
-  <p class="hint danger" id="global-passphrase-refused" hidden>Wrong or missing passphrase. Copy it from Options &gt; Comms in the game.</p>
-  <p class="hint">Find it in the game under Options &gt; Comms.</p>
+  <div class="row">
+    <label></label>
+    <div class="control"><span class="checkbox"><input type="checkbox" id="global-passphrase-from-game" data-global="passphrase_from_game" data-type="bool" data-default="true" disabled><span>Read the passphrase from the game</span></span></div>
+  </div>
+  <p class="hint" id="global-passphrase-from-game-remote" data-remote-only hidden>Not available while the game is on another computer. Type the passphrase above.</p>
+  <p class="hint" id="global-passphrase-source" hidden></p>
 </div>
 
 <!-- Demo mode (global) -------------------------------------------------------------------------
@@ -2489,49 +2521,60 @@
     <label></label>
     <div class="control"><span class="checkbox"><input type="checkbox" id="global-profile-on-launch" data-global="profile_on_launch" data-type="bool" data-default="true" disabled><span>Open StarDeck when the game starts</span></span></div>
   </div>
+  <p class="hint" id="global-profile-on-launch-remote" data-remote-only hidden>Not available while the game is on another computer.</p>
   <div class="row">
     <label>Decks</label>
     <div class="control" id="global-decks" data-global="profile_decks_off" data-type="decks"></div>
   </div>
   <p class="hint">Auto switch moves each deck to the page for what you're doing. Untick a deck to leave it alone.</p>
   <p class="subhead">Page for each seat</p>
+  <p class="hint">Add your pages after the official ones, in the same order on every deck.</p>
   <div class="row">
     <label for="global-flight-page">Pilot seat</label>
     <div class="control"><select id="global-flight-page" data-global="profile_flight_page" data-pages="" data-default="Flight" disabled></select></div>
   </div>
+  <p class="hint" id="global-flight-page-added" hidden></p>
   <div class="row">
     <label for="global-space-page">Pilot seat in space</label>
     <div class="control"><select id="global-space-page" data-global="profile_space_page" data-pages="Same as pilot seat" data-default="same" disabled></select></div>
   </div>
+  <p class="hint" id="global-space-page-added" hidden></p>
   <div class="row">
     <label for="global-crew-page">Crew seat</label>
     <div class="control"><select id="global-crew-page" data-global="profile_crew_page" data-pages="Same as pilot seat" data-default="Ship" disabled></select></div>
   </div>
+  <p class="hint" id="global-crew-page-added" hidden></p>
   <div class="row">
     <label for="global-gunner-page">Gunner seat</label>
     <div class="control"><select id="global-gunner-page" data-global="profile_gunner_page" data-pages="Same as crew seat" data-default="Ship Weapons" disabled></select></div>
   </div>
+  <p class="hint" id="global-gunner-page-added" hidden></p>
   <div class="row">
     <label for="global-on-foot-page">On foot</label>
     <div class="control"><select id="global-on-foot-page" data-global="profile_on_foot_page" data-pages="" data-default="On Foot" disabled></select></div>
   </div>
+  <p class="hint" id="global-on-foot-page-added" hidden></p>
   <div class="row">
     <label for="global-eva-page">EVA</label>
     <div class="control"><select id="global-eva-page" data-global="profile_eva_page" data-pages="Same as on foot" data-default="same" disabled></select></div>
   </div>
+  <p class="hint" id="global-eva-page-added" hidden></p>
   <p class="subhead">Mining, salvage and scanning</p>
   <div class="row">
     <label for="global-mining-page">Mining</label>
     <div class="control"><select id="global-mining-page" data-global="profile_mining_page" data-pages="" data-default="Mining" disabled></select></div>
   </div>
+  <p class="hint" id="global-mining-page-added" hidden></p>
   <div class="row">
     <label for="global-salvage-page">Salvage</label>
     <div class="control"><select id="global-salvage-page" data-global="profile_salvage_page" data-pages="" data-default="Salvage" disabled></select></div>
   </div>
+  <p class="hint" id="global-salvage-page-added" hidden></p>
   <div class="row">
     <label for="global-scanning-page">Scanning</label>
     <div class="control"><select id="global-scanning-page" data-global="profile_scanning_page" data-pages="" data-default="Scanning" disabled></select></div>
   </div>
+  <p class="hint" id="global-scanning-page-added" hidden></p>
   <div class="row">
     <label for="global-submodes-crew">Also from a crew seat</label>
     <div class="control">

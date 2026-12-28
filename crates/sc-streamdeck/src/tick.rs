@@ -9,13 +9,17 @@ use tokio::time::{Duration, Instant, Interval, MissedTickBehavior};
 use sc_telemetry_client::{LifeEvents, TrackedContract};
 
 use crate::keys::encoder::Encoders;
+use crate::keys::game::key as game_key;
 use crate::keys::gauge::Histories;
+use crate::keys::instruments::Marks;
 use crate::keys::{
     annunciator, boost, gauge, master_mode, operator_mode, quantum_drive, state_toggle, trigger,
     ActionKind, KeyInstance,
 };
 use crate::life::LifeTracker;
 use crate::outbound::{DrainClass, KeyUpdate, Outbox};
+use crate::remote::Blocked;
+use crate::render::inop_band;
 use crate::render::intro::{self, IntroConfig, Playing};
 use crate::render::stale::Veil;
 use crate::render::trigger_face::{PressEffect, PRESS_FRAMES};
@@ -125,6 +129,7 @@ pub struct RenderTick {
     // A game launch is under way and the plugin has not reached it yet.
     starting: bool,
     demo: bool,
+    remote: bool,
 }
 
 impl RenderTick {
@@ -240,12 +245,17 @@ impl RenderTick {
         self.demo = demo;
     }
 
+    /// While set, a key or dial whose shortcut cannot reach the game wears the INOP band.
+    pub fn set_remote(&mut self, remote: bool) {
+        self.remote = remote;
+    }
+
     /// Keys arming a hold-to-confirm action; the hold's ring owns their image until it ends.
     pub fn set_holding(&mut self, holding: HashSet<String>) {
         self.holding = holding;
     }
 
-    /// Shows INOP on this key for a moment: it was pressed with no game to send to.
+    /// Shows INOP on this key for a moment: its press could not do anything.
     pub fn note_inop(&mut self, context: &str) {
         self.inops.insert(context.to_owned(), self.ticks);
     }
@@ -392,7 +402,8 @@ impl RenderTick {
         let fired = &self.fired;
         let encoders = &self.encoders;
         let flight = &self.flight;
-        let game = (&self.game, self.starting, self.demo);
+        let game = &self.game;
+        let (starting, demo, remote) = (self.starting, self.demo, self.remote);
         let histories = &mut self.histories;
         for class in [DrainClass::Flash, DrainClass::Gauge] {
             for (key_context, key) in keys {
@@ -446,6 +457,16 @@ impl RenderTick {
                     must_draw: intro.is_some() || overlay.is_some(),
                     ..context
                 };
+                let inputs = game_key::Inputs {
+                    starting,
+                    demo,
+                    chosen: encoders.game_key(key_context),
+                };
+                let blocked = if remote {
+                    blocked_shortcut(key, &key_ctx, game, inputs)
+                } else {
+                    None
+                };
                 if let Some(update) = render(
                     key_context,
                     key,
@@ -461,11 +482,22 @@ impl RenderTick {
                     mission,
                     mission_notice,
                     flight,
-                    game,
+                    (game, inputs),
                     pilot,
                     ship,
                     acceleration,
+                    blocked,
                 ) {
+                    let update = match blocked {
+                        Some(_)
+                            if !key_ctx.must_draw
+                                && is_current(outbox, key_context, &update.digest, blocked) =>
+                        {
+                            continue;
+                        }
+                        Some(blocked) => inop_band::stage(update, blocked),
+                        None => update,
+                    };
                     let update = match intro {
                         Some((playing, frame)) => {
                             intro::stage(update, &intro_config, playing, frame)
@@ -498,6 +530,35 @@ impl RenderTick {
     }
 }
 
+/// What the INOP band reports on this key; `None` while another band or overlay has its place.
+fn blocked_shortcut(
+    key: &KeyInstance,
+    ctx: &RenderContext<'_>,
+    game: &crate::keys::game::Watch,
+    inputs: game_key::Inputs,
+) -> Option<Blocked> {
+    if ctx.veil().is_some() {
+        return None;
+    }
+    let blocked = crate::remote::blocked(&key.kind, &key.settings)?;
+    let on_key = game_key::Inputs {
+        chosen: inputs
+            .chosen
+            .or_else(|| Some(game_key::View::from_settings(&key.settings))),
+        ..inputs
+    };
+    let own_band = key.kind == ActionKind::Status && game_key::has_own_band(game, ctx, on_key);
+    (!own_band).then_some(blocked)
+}
+
+/// Whether the key already shows this picture, with its INOP band if it has one.
+fn is_current(outbox: &Outbox, context: &str, digest: &str, blocked: Option<Blocked>) -> bool {
+    match blocked {
+        Some(blocked) => outbox.is_current(context, &inop_band::digest(digest, blocked)),
+        None => outbox.is_current(context, digest),
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // one dispatch over every key kind's inputs
 fn render(
     context: &str,
@@ -517,52 +578,33 @@ fn render(
     mission: &crate::keys::mission::MissionView,
     mission_notice: Option<&crate::keys::mission::Notice>,
     flight: &crate::keys::instruments::flight_dial::Watch,
-    game: (&crate::keys::game::Watch, bool, bool),
+    game: (&crate::keys::game::Watch, game_key::Inputs),
     pilot: &crate::keys::pilot::PilotView,
     ship: (&crate::keys::ship::ShipView, &crate::keys::ship::Watch),
     acceleration: Option<f32>,
+    blocked: Option<Blocked>,
 ) -> Option<KeyUpdate> {
     let composited = || outbox.is_showing_composited(context);
+    let showing = |digest: &str| !ctx.must_draw && is_current(outbox, context, digest, blocked);
     match key.kind {
-        ActionKind::Gauge => gauge::render(context, key, ctx, histories, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::Gauge => gauge::render(context, key, ctx, histories, showing),
 
         ActionKind::StateToggle => {
-            state_toggle::render(context, key, ctx, press, fired, composited, |digest| {
-                !ctx.must_draw && outbox.is_current(context, digest)
-            })
+            state_toggle::render(context, key, ctx, press, fired, composited, showing)
         }
 
-        ActionKind::Trigger => trigger::render(context, key, ctx, press, composited, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::Trigger => trigger::render(context, key, ctx, press, composited, showing),
 
         ActionKind::PageNav => {
-            crate::keys::page_nav::render(context, key, ctx, pages.get(&key.device), |digest| {
-                !ctx.must_draw && outbox.is_current(context, digest)
-            })
+            crate::keys::page_nav::render(context, key, ctx, pages.get(&key.device), showing)
         }
 
-        ActionKind::Status => {
-            let inputs = crate::keys::game::key::Inputs {
-                starting: game.1,
-                demo: game.2,
-                chosen: encoders.game_key(context),
-            };
-            crate::keys::game::key::render(context, key, ctx, game.0, inputs, |digest| {
-                !ctx.must_draw && outbox.is_current(context, digest)
-            })
-        }
+        ActionKind::Status => game_key::render(context, key, ctx, game.0, game.1, showing),
 
-        ActionKind::Annunciator => annunciator::render(context, key, ctx, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::Annunciator => annunciator::render(context, key, ctx, showing),
 
         ActionKind::EncoderMasterMode => {
-            crate::keys::instruments::dials::render_master_mode(context, key, ctx, |digest| {
-                !ctx.must_draw && outbox.is_current(context, digest)
-            })
+            crate::keys::instruments::dials::render_master_mode(context, key, ctx, showing)
         }
 
         ActionKind::EncoderNavigation => crate::keys::instruments::navigation::render(
@@ -573,34 +615,30 @@ fn render(
             travel.0,
             travel.1,
             where_.0,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            showing,
         ),
 
-        ActionKind::EncoderInstruments => crate::keys::instruments::flight_dial::render(
+        ActionKind::EncoderInstruments => crate::keys::instruments::flight_dial::render_marked(
             context,
             key,
             ctx,
             encoders.flight(context),
             flight,
             acceleration,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            Marks {
+                inop: blocked.is_some(),
+                ..Marks::of(ctx)
+            },
+            showing,
         ),
 
-        ActionKind::Boost => boost::render(context, key, ctx, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::Boost => boost::render(context, key, ctx, showing),
 
-        ActionKind::MasterMode => master_mode::render(context, key, ctx, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::MasterMode => master_mode::render(context, key, ctx, showing),
 
-        ActionKind::OperatorMode => operator_mode::render(context, key, ctx, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::OperatorMode => operator_mode::render(context, key, ctx, showing),
 
-        ActionKind::QuantumDrive => quantum_drive::render(context, key, ctx, travel.0, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::QuantumDrive => quantum_drive::render(context, key, ctx, travel.0, showing),
 
         ActionKind::Navigation => crate::keys::navigation::render(
             context,
@@ -609,13 +647,11 @@ fn render(
             encoders.nav(context),
             where_.0,
             where_.1,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            showing,
         ),
 
         ActionKind::FlightInstrument => {
-            crate::keys::flight::render(context, key, ctx, acceleration, |digest| {
-                !ctx.must_draw && outbox.is_current(context, digest)
-            })
+            crate::keys::flight::render(context, key, ctx, acceleration, showing)
         }
         ActionKind::EncoderGame => crate::keys::instruments::game_dial::render(
             context,
@@ -623,11 +659,9 @@ fn render(
             ctx,
             encoders.game(context),
             game.0,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            showing,
         ),
-        ActionKind::Mission => crate::keys::mission::render(context, key, ctx, mission, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::Mission => crate::keys::mission::render(context, key, ctx, mission, showing),
 
         ActionKind::EncoderMission => crate::keys::instruments::mission::render(
             context,
@@ -636,34 +670,34 @@ fn render(
             encoders.mission(context),
             mission,
             mission_notice,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            showing,
         ),
 
-        ActionKind::Pilot => crate::keys::pilot::render(context, key, ctx, pilot, |digest| {
-            !ctx.must_draw && outbox.is_current(context, digest)
-        }),
+        ActionKind::Pilot => crate::keys::pilot::render(context, key, ctx, pilot, showing),
         ActionKind::EncoderPilot => crate::keys::instruments::pilot::render(
             context,
             key,
             ctx,
             encoders.pilot(context),
             pilot,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            showing,
         ),
 
         ActionKind::ShipStatus => {
-            crate::keys::ship::key::render(context, key, ctx, ship.0, |digest| {
-                !ctx.must_draw && outbox.is_current(context, digest)
-            })
+            crate::keys::ship::key::render(context, key, ctx, ship.0, showing)
         }
-        ActionKind::EncoderShip => crate::keys::instruments::ship_dial::render(
+        ActionKind::EncoderShip => crate::keys::instruments::ship_dial::render_marked(
             context,
             key,
             ctx,
             encoders.ship(context),
             ship.0,
             ship.1,
-            |digest| !ctx.must_draw && outbox.is_current(context, digest),
+            Marks {
+                inop: blocked.is_some(),
+                ..Marks::offline_only(ctx)
+            },
+            showing,
         ),
 
         ActionKind::Other(_) => None,
@@ -1275,6 +1309,291 @@ mod tests {
 
         tick.pass(Some(&frame), true, &keys, &outbox, now + TICK * 3);
         assert!(drain(&outbox).is_empty());
+    }
+
+    fn blocked_gauge() -> KeyInstance {
+        KeyInstance::new(
+            crate::keys::GAUGE,
+            "DEVICE0",
+            json!({ "field_id": "heart_rate", "press_keys": "F5" }),
+        )
+    }
+
+    fn blocked_lamp() -> KeyInstance {
+        KeyInstance::new(
+            crate::keys::ANNUNCIATOR,
+            "DEVICE0",
+            json!({ "field_id": "ann_shld", "press_keys": "F5" }),
+        )
+    }
+
+    fn blocked_dial(uuid: &str) -> KeyInstance {
+        KeyInstance::new(uuid, "DEVICE0", json!({ "press_keys": "F5" }))
+    }
+
+    fn plant_lamp(art: &crate::render::art::Exclusive) -> String {
+        use annunciator::{image_path, Phase, State};
+        art.plant(&image_path("shld", State::Off, Phase::Stale));
+        let steady = image_path("shld", State::Off, Phase::Steady);
+        art.plant(&steady);
+        steady
+    }
+
+    fn remote_deck(keys: &[(&str, KeyInstance)]) -> (RenderTick, Outbox) {
+        let mut tick = RenderTick::new();
+        tick.set_remote(true);
+        let outbox = Outbox::default();
+        for (context, _) in keys {
+            outbox.register(context);
+        }
+        (tick, outbox)
+    }
+
+    fn has_band(digest: &str) -> bool {
+        digest.contains("~inop")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_gauge_carries_the_band_only_while_remote() {
+        let list = [
+            ("blocked", blocked_gauge()),
+            ("free", gauge_key("heart_rate")),
+        ];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let frame = vitals(60.0);
+        for (remote, expected) in [(false, vec!["60", "60"]), (true, vec!["\u{1e}60~inopINOP"])] {
+            tick.set_remote(remote);
+            tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+            let digests: Vec<String> = titles(&outbox).into_iter().map(|(_, d)| d).collect();
+            assert_eq!(digests, expected, "remote: {remote}");
+        }
+        assert_eq!(outbox.sent_digest("free").as_deref(), Some("60"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_and_stale_win_over_the_band() {
+        let art = crate::render::art::exclusive();
+        plant_lamp(&art);
+        let list = [
+            ("gauge", blocked_gauge()),
+            ("lamp", blocked_lamp()),
+            ("flight", blocked_dial(crate::keys::ENCODER_INSTRUMENTS)),
+            ("ship", blocked_dial(crate::keys::ENCODER_SHIP)),
+        ];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let start = Instant::now();
+        let banded = |outbox: &Outbox| {
+            list.iter()
+                .map(|(context, _)| has_band(&outbox.sent_digest(context).expect("drawn")))
+                .collect::<Vec<_>>()
+        };
+
+        tick.pass(None, false, &keys, &outbox, start);
+        titles(&outbox);
+        assert_eq!(banded(&outbox), [false; 4], "offline");
+
+        let frozen = vitals(60.0);
+        tick.pass(Some(&frozen), true, &keys, &outbox, start + TICK);
+        titles(&outbox);
+        assert_eq!(banded(&outbox), [true; 4], "live");
+
+        for pass in 2..100u32 {
+            tick.pass(Some(&frozen), true, &keys, &outbox, start + TICK * pass);
+            titles(&outbox);
+        }
+        assert!(tick.is_stale());
+        assert_eq!(banded(&outbox), [false; 4], "stale");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unchanged_blocked_key_is_sent_once() {
+        let art = crate::render::art::exclusive();
+        plant_lamp(&art);
+        let list = [
+            ("gauge", blocked_gauge()),
+            ("lamp", blocked_lamp()),
+            ("dial", blocked_dial(crate::keys::ENCODER_INSTRUMENTS)),
+        ];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let start = Instant::now();
+        let mut sent = Vec::new();
+        for pass in 0..20u32 {
+            tick.pass(
+                Some(&vitals(60.0)),
+                true,
+                &keys,
+                &outbox,
+                start + TICK * pass,
+            );
+            sent.extend(titles(&outbox));
+        }
+        for (context, _) in &list {
+            let of: Vec<_> = sent.iter().filter(|(sent, _)| sent == context).collect();
+            assert_eq!(of.len(), 1, "{context}: {of:?}");
+            assert!(has_band(&of[0].1), "{context}: {of:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_dial_makes_room_for_the_band() {
+        let list = [
+            ("flight", blocked_dial(crate::keys::ENCODER_INSTRUMENTS)),
+            ("ship", blocked_dial(crate::keys::ENCODER_SHIP)),
+        ];
+        let keys = registry(&list);
+        let digests = |remote: bool| {
+            let (mut tick, outbox) = remote_deck(&list);
+            tick.set_remote(remote);
+            tick.pass(Some(&vitals(60.0)), true, &keys, &outbox, Instant::now());
+            titles(&outbox);
+            list.iter()
+                .map(|(context, _)| outbox.sent_digest(context).expect("drawn"))
+                .collect::<Vec<_>>()
+        };
+        for (plain, banded) in digests(false).iter().zip(digests(true)) {
+            assert!(has_band(&banded));
+            assert_ne!(
+                banded,
+                inop_band::digest(plain, Blocked::Push),
+                "the layout under the band is the plain one"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_gauge_still_follows_its_value() {
+        let list = [("gauge", blocked_gauge())];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        for rate in ["60", "61", "75"] {
+            let frame = vitals(rate.parse().expect("a number"));
+            tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+            assert_eq!(
+                titles(&outbox),
+                vec![("gauge".to_owned(), format!("\u{1e}{rate}~inopINOP"))]
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turning_remote_off_restores_the_plain_picture() {
+        let art = crate::render::art::exclusive();
+        let path = plant_lamp(&art);
+        let list = [("gauge", blocked_gauge()), ("lamp", blocked_lamp())];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let frame = vitals(60.0);
+        tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+        assert!(titles(&outbox).iter().all(|(_, digest)| has_band(digest)));
+
+        tick.set_remote(false);
+        tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+        let plain = drain(&outbox);
+        assert_eq!(plain.len(), 2, "{plain:?}");
+        let lamp = plain.iter().find(|(context, _)| context == "lamp");
+        assert_eq!(
+            lamp.expect("the lamp is redrawn").1,
+            vec![Outbound::set_image("lamp", ImageSource::Path(path))]
+        );
+        assert_eq!(outbox.sent_digest("gauge").as_deref(), Some("60"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_game_key_keeps_its_own_words() {
+        use sc_telemetry_proto::v1::{GameFrame, GameState};
+        let game = |state: GameState| TelemetryStreamResponse {
+            game: Some(GameFrame {
+                state: state as i32,
+                ..GameFrame::default()
+            }),
+            ..TelemetryStreamResponse::default()
+        };
+        for (state, demo, view, expected) in [
+            (GameState::FrontEnd, false, "emblem", false),
+            (GameState::Loading, false, "emblem", false),
+            (GameState::InGame, true, "emblem", false),
+            (GameState::InGame, false, "emblem", true),
+            // The frame-rate view marks demo mode with a corner tag, so the band is free.
+            (GameState::InGame, true, "fps", true),
+        ] {
+            let key = KeyInstance::new(
+                crate::keys::STATUS,
+                "DEVICE0",
+                json!({ "press_keys": "F5", "gk_view": view }),
+            );
+            let list = [("game", key)];
+            let (mut tick, outbox) = remote_deck(&list);
+            tick.set_demo(demo);
+            tick.pass(
+                Some(&game(state)),
+                true,
+                &registry(&list),
+                &outbox,
+                Instant::now(),
+            );
+            let digest = outbox.take_next().expect("drawn").1.digest;
+            assert_eq!(has_band(&digest), expected, "{state:?} {demo} {view}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_passphrase_face_hides_the_band() {
+        let list = [("gauge", blocked_gauge())];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let frame = vitals(60.0);
+        for (locked, expected) in [
+            (false, "\u{1e}60~inopINOP"),
+            (true, "\u{1e}locked"),
+            (false, "\u{1e}60~inopINOP"),
+        ] {
+            tick.set_locked(locked);
+            tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+            assert_eq!(
+                titles(&outbox),
+                vec![("gauge".to_owned(), expected.to_owned())]
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_press_shows_inop_and_then_the_band_again() {
+        let list = [("gauge", blocked_gauge())];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let frame = vitals(60.0);
+        tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+        titles(&outbox);
+
+        tick.note_inop("gauge");
+        let mut sent = Vec::new();
+        for _ in 0..u32::from(INOP_FRAMES) + 4 {
+            tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+            sent.extend(titles(&outbox).into_iter().map(|(_, digest)| digest));
+        }
+        assert_eq!(sent, ["\u{1e}inop", "\u{1e}60~inopINOP"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_press_effect_plays_over_the_band() {
+        let mut key = blocked_gauge();
+        key.settings["press_effect"] = json!("ripple");
+        let list = [("gauge", key)];
+        let keys = registry(&list);
+        let (mut tick, outbox) = remote_deck(&list);
+        let frame = vitals(60.0);
+        tick.note_press("gauge");
+        let mut sent = Vec::new();
+        for _ in 0..u32::from(PRESS_FRAMES) + 4 {
+            tick.pass(Some(&frame), true, &keys, &outbox, Instant::now());
+            sent.extend(titles(&outbox).into_iter().map(|(_, digest)| digest));
+        }
+        assert_eq!(sent.len(), usize::from(PRESS_FRAMES) + 1, "{sent:?}");
+        assert!(sent.iter().all(|digest| has_band(digest)), "{sent:?}");
+        assert!(sent[0].ends_with("~press0"), "{sent:?}");
     }
 
     fn drain(outbox: &Outbox) -> Vec<(String, Vec<sd_protocol::Outbound>)> {

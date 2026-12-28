@@ -1,4 +1,4 @@
-# The decks StarDeck ships a profile for: one [[device]] row per deck.
+# The decks StarDeck ships a profile for: one [[device]] row per deck, or per grid of a resizable deck.
 #
 # Each row's `id` names its deck file, `profiles/<id>.toml`, which holds the profile name and its
 # pages. A row with `twin_of` has no file: it shows that deck's pages without dials, under
@@ -135,3 +135,74 @@ rows = 3
 # Model from one third-party source; unverified. Device type 3 from the schema; 5x3 as configured.
 model = "VSD/WiFi"
 profile_device_type = 3
+
+# The player sets the grid of a Mobile or Virtual deck, so each has a row per grid. The plugin opens
+# the largest that fits the reported size. A type's first row is the one a fresh install imports; the
+# app imports the others on the first switch. Each grid needs its own name: the app never replaces a
+# profile it already holds.
+
+[[device]]
+id = "mobile-8x4"
+label = "Stream Deck Mobile (8x4)"
+keys = 32
+columns = 8
+rows = 4
+model = "VSD/WiFi"
+profile_device_type = 3
+twin_of = "xl"
+twin_name = "StarDeck Mobile 8x4"
+
+[[device]]
+id = "mobile-3x4"
+label = "Stream Deck Mobile (3x4)"
+keys = 12
+columns = 3
+rows = 4
+model = "VSD/WiFi"
+profile_device_type = 3
+twin_of = "galleon"
+twin_name = "StarDeck Mobile 3x4"
+
+[[device]]
+id = "mobile-3x2"
+label = "Stream Deck Mobile (3x2)"
+keys = 6
+columns = 3
+rows = 2
+model = "VSD/WiFi"
+profile_device_type = 3
+twin_of = "mini"
+twin_name = "StarDeck Mobile 3x2"
+
+[[device]]
+id = "virtual-8x4"
+label = "Virtual Stream Deck (8x4)"
+keys = 32
+columns = 8
+rows = 4
+model = "UI Stream Deck"
+profile_device_type = 11
+twin_of = "xl"
+twin_name = "StarDeck Virtual 8x4"
+
+[[device]]
+id = "virtual-5x3"
+label = "Virtual Stream Deck (5x3)"
+keys = 15
+columns = 5
+rows = 3
+model = "UI Stream Deck"
+profile_device_type = 11
+twin_of = "mk2"
+twin_name = "StarDeck Virtual 5x3"
+
+[[device]]
+id = "virtual-3x2"
+label = "Virtual Stream Deck (3x2)"
+keys = 6
+columns = 3
+rows = 2
+model = "UI Stream Deck"
+profile_device_type = 11
+twin_of = "mini"
+twin_name = "StarDeck Virtual 3x2"

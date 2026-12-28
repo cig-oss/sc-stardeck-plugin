@@ -935,3 +935,100 @@ fn the_svg_path_survives_a_value_that_is_markup() {
     let document = Gauge::new("SHIP", "</text><script/>").render(false);
     assert!(document.into_svg_image().is_ok());
 }
+
+#[test]
+fn the_inop_band_renders_as_blessed() {
+    use sc_streamdeck::keys::annunciator::{Phase, State};
+    use sc_streamdeck::keys::instruments::{flight_dial, Marks, ITEM};
+    use sc_streamdeck::keys::{KeyInstance, ENCODER_INSTRUMENTS};
+    use sc_streamdeck::outbound::{DrainClass, KeyUpdate};
+    use sc_streamdeck::remote::Blocked;
+    use sc_streamdeck::render::font::Face as FontFace;
+    use sc_streamdeck::render::inop_band;
+    use sc_streamdeck::render::lamp::{self, LampLabel};
+    use sc_streamdeck::tick::{FlashPhase, RenderContext};
+    use sc_telemetry_proto::v1::{
+        TelemetryStreamResponse, VehicleFlight, VehicleFlightInstruments, VehicleFrame,
+        VehicleState,
+    };
+    use sd_protocol::{ImageSource, Outbound};
+
+    let check = |name: &str, update: KeyUpdate, blocked: Blocked| {
+        let staged = inop_band::stage(update, blocked);
+        let uri = match &staged.commands[..] {
+            [Outbound::SetImage { payload, .. }] => match &payload.image {
+                ImageSource::Base64(uri) => uri.as_str(),
+                other => panic!("expected a drawn picture, got {other:?}"),
+            },
+            [Outbound::SetFeedback { payload, .. }] => payload[ITEM].as_str().expect("a data uri"),
+            other => panic!("expected one picture, got {other:?}"),
+        };
+        let png = STANDARD
+            .decode(uri.trim_start_matches("data:image/png;base64,"))
+            .expect("base64");
+        assert_golden_bytes(name, &png);
+    };
+    let key = |image| {
+        KeyUpdate::new(
+            DrainClass::Gauge,
+            "key",
+            vec![Outbound::set_image("K", image)],
+        )
+    };
+
+    let gauge = Gauge {
+        bucket: Some(15),
+        style: GaugeStyle::from_layout(Layout::NumberBar),
+        ..Gauge::new("H2 FUEL", "73")
+    };
+    let gauge = gauge.render(false).png_image(None).expect("renders");
+    check("inop_band_gauge", key(gauge), Blocked::Press);
+
+    let label = LampLabel {
+        text: "WPN".to_owned(),
+        size: TextSize::Auto,
+        font: FontFace::Condensed,
+    };
+    let face = Face::from_settings(&serde_json::json!({}), false, FaceKind::Art);
+    let lamp = lamp::draw(&label, State::Nominal, Phase::Steady, &face).expect("renders");
+    check("inop_band_lamp", key(lamp), Blocked::Press);
+
+    let frame = TelemetryStreamResponse {
+        vehicle: Some(VehicleFrame {
+            state: Some(VehicleState {
+                flight: Some(VehicleFlight {
+                    instruments: Some(VehicleFlightInstruments {
+                        heading: 90.0,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        }),
+        ..Default::default()
+    };
+    let dial = flight_dial::render_marked(
+        "K",
+        &KeyInstance::new(ENCODER_INSTRUMENTS, "DEVICE0", serde_json::json!({})),
+        &RenderContext {
+            frame: Some(&frame),
+            phase: FlashPhase::at(0),
+            stale: false,
+            live: true,
+            dead: false,
+            tick: 0,
+            must_draw: false,
+        },
+        flight_dial::FlightDial::default(),
+        &flight_dial::Watch::default(),
+        None,
+        Marks {
+            inop: true,
+            ..Marks::default()
+        },
+        |_| false,
+    )
+    .expect("renders");
+    check("inop_band_dial", dial, Blocked::Push);
+}

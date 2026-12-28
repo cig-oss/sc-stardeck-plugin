@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use xtask::decks::{self, Deck, Key, KeyKind, Page};
 
-const RAIL_DECKS: [&str; 2] = ["plus-xl", "xl"];
+const RAIL_DECKS: [&str; 4] = ["plus-xl", "xl", "mobile-8x4", "virtual-8x4"];
 
 // The + pages by auto-switching only; the Neo pages with its own touch buttons.
 const NO_PAGE_KEYS: [&str; 2] = ["plus", "neo"];
@@ -45,6 +45,7 @@ fn slots_of(page: &Page, kind: KeyKind) -> Vec<(u32, u32)> {
 
 #[test]
 fn every_deck_has_the_pages_the_brief_gives_it() {
+    let nine_pages = || decks::PAGE_ORDER.to_vec();
     let seven_pages = || {
         vec![
             "Flight", "Ship", "On Foot", "Social", "Mining", "Salvage", "Scanning",
@@ -55,40 +56,20 @@ fn every_deck_has_the_pages_the_brief_gives_it() {
             "plus",
             vec!["Flight", "On Foot", "Mining", "Salvage", "Scanning"],
         ),
-        (
-            "plus-xl",
-            vec![
-                "Flight",
-                "Ship",
-                "Ship Weapons",
-                "Ship IFCS",
-                "On Foot",
-                "Social",
-                "Mining",
-                "Salvage",
-                "Scanning",
-            ],
-        ),
-        (
-            "xl",
-            vec![
-                "Flight",
-                "Ship",
-                "Ship Weapons",
-                "Ship IFCS",
-                "On Foot",
-                "Social",
-                "Mining",
-                "Salvage",
-                "Scanning",
-            ],
-        ),
+        ("plus-xl", nine_pages()),
+        ("xl", nine_pages()),
         ("mk2", seven_pages()),
         ("galleon", seven_pages()),
         ("virtual", seven_pages()),
         ("mini", seven_pages()),
         ("neo", seven_pages()),
         ("mobile", seven_pages()),
+        ("mobile-8x4", nine_pages()),
+        ("mobile-3x4", seven_pages()),
+        ("mobile-3x2", seven_pages()),
+        ("virtual-8x4", nine_pages()),
+        ("virtual-5x3", seven_pages()),
+        ("virtual-3x2", seven_pages()),
     ]);
     let decks = decks();
     let found: BTreeMap<&str, Vec<&str>> = decks
@@ -196,7 +177,21 @@ fn the_page_key_keeps_one_slot_on_every_page() {
     }
     assert_eq!(
         checked,
-        BTreeSet::from(["plus-xl", "xl", "mk2", "galleon", "virtual", "mini", "mobile"])
+        BTreeSet::from([
+            "plus-xl",
+            "xl",
+            "mk2",
+            "galleon",
+            "virtual",
+            "mini",
+            "mobile",
+            "mobile-8x4",
+            "mobile-3x4",
+            "mobile-3x2",
+            "virtual-8x4",
+            "virtual-5x3",
+            "virtual-3x2",
+        ])
     );
 }
 
@@ -260,7 +255,18 @@ fn hit_and_prox_keep_their_flight_slots_on_mine_and_salv() {
     }
     let mut expected = BTreeSet::new();
     for id in [
-        "plus", "plus-xl", "xl", "mk2", "galleon", "virtual", "mobile", "neo",
+        "plus",
+        "plus-xl",
+        "xl",
+        "mk2",
+        "galleon",
+        "virtual",
+        "mobile",
+        "neo",
+        "mobile-8x4",
+        "mobile-3x4",
+        "virtual-8x4",
+        "virtual-5x3",
     ] {
         for sub in ["Mining", "Salvage"] {
             expected.insert((id, sub, "ann_hit"));

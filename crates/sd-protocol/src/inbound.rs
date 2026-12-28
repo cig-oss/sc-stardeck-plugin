@@ -34,6 +34,8 @@ pub enum Inbound {
     /// TODO(verify): docs-only.
     SendToPlugin(SendToPluginEvent),
     DeviceDidConnect(DeviceDidConnect),
+    /// A deck was renamed or its grid resized; the app also reports sizes on the way to the new one.
+    DeviceDidChange(DeviceDidConnect),
     DeviceDidDisconnect(DeviceDidDisconnect),
     SystemDidWakeUp,
     /// TODO(verify): docs-only.
@@ -84,7 +86,7 @@ impl Inbound {
                 action: Some(&request.action),
                 ..EventIds::default()
             },
-            Inbound::DeviceDidConnect(event) => EventIds {
+            Inbound::DeviceDidConnect(event) | Inbound::DeviceDidChange(event) => EventIds {
                 device: Some(&event.device),
                 ..EventIds::default()
             },

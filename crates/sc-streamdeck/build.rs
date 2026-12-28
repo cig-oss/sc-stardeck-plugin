@@ -186,6 +186,8 @@ struct Profiles {
 #[derive(Deserialize)]
 struct DeviceRow {
     id: String,
+    columns: u32,
+    rows: u32,
     #[serde(default)]
     device_type: Option<u32>,
     #[serde(default)]
@@ -213,6 +215,8 @@ struct Deck {
     id: String,
     name: String,
     device_type: u32,
+    columns: u32,
+    rows: u32,
     pages: Vec<String>,
     labels: Vec<String>,
 }
@@ -227,13 +231,15 @@ fn switched_type(row: &DeviceRow) -> Result<u32, String> {
 }
 
 fn deck_profiles(manifest_dir: &Path, profiles: &Profiles) -> Result<Vec<Deck>, String> {
-    let mut types = BTreeMap::new();
+    let mut grids = BTreeMap::new();
     for row in &profiles.device {
         let device_type = switched_type(row)?;
-        if let Some(first) = types.insert(device_type, row.id.as_str()) {
+        let grid = (device_type, row.columns, row.rows);
+        if let Some(first) = grids.insert(grid, row.id.as_str()) {
             return Err(format!(
-                "profiles.toml switches `{first}` and `{}` on the same device type {device_type}",
-                row.id
+                "profiles.toml switches `{first}` and `{}` on the same device type {device_type} \
+                 and {}x{} grid",
+                row.id, row.columns, row.rows
             ));
         }
     }
@@ -260,6 +266,8 @@ fn deck_profiles(manifest_dir: &Path, profiles: &Profiles) -> Result<Vec<Deck>, 
             id: row.id.clone(), // clone: the row stays in the registry for the twin pass
             name: file.name,
             device_type: switched_type(row)?,
+            columns: row.columns,
+            rows: row.rows,
             pages,
             labels,
         });
@@ -282,6 +290,8 @@ fn deck_profiles(manifest_dir: &Path, profiles: &Profiles) -> Result<Vec<Deck>, 
                 .clone() // clone: the row stays in the registry
                 .ok_or_else(|| format!("`{}` is a twin with no `twin_name`", row.id))?,
             device_type: switched_type(row)?,
+            columns: row.columns,
+            rows: row.rows,
             pages: original.pages.clone(), // clone: the twin shows its source's pages
             labels: original.labels.clone(), // clone: and its labels
         });
@@ -326,6 +336,8 @@ fn generate_profiles(decks: &[Deck]) -> String {
              pub name: &'static str,\n    \
              /// `deviceDidConnect`'s numeric `type`.\n    \
              pub device_type: u32,\n    \
+             pub columns: u32,\n    \
+             pub rows: u32,\n    \
              /// Page names in order: `switchToProfile`'s `page` indexes this list.\n    \
              pub pages: &'static [&'static str],\n    \
              /// Short tab labels (`PILOT`, `SELF`...), parallel to `pages`: same order, same length.\n    \
@@ -337,8 +349,8 @@ fn generate_profiles(decks: &[Deck]) -> String {
     for deck in decks {
         writeln!(
             out,
-            "    DeckProfile {{ id: {:?}, name: {:?}, device_type: {}, pages: &{:?}, labels: &{:?} }},",
-            deck.id, deck.name, deck.device_type, deck.pages, deck.labels
+            "    DeckProfile {{ id: {:?}, name: {:?}, device_type: {}, columns: {}, rows: {}, pages: &{:?}, labels: &{:?} }},",
+            deck.id, deck.name, deck.device_type, deck.columns, deck.rows, deck.pages, deck.labels
         )
         .expect("writing to a String cannot fail");
     }

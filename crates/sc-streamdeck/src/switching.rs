@@ -8,17 +8,32 @@ use crate::context::{GameContext, OperatorMode, Regime, Role, Seat};
 
 pub const DEFAULT_MANUAL_RETURN: Duration = Duration::from_secs(30);
 
+const FLIGHT: &str = "Flight";
+const SHIP: &str = "Ship";
+const SHIP_WEAPONS: &str = "Ship Weapons";
+const ON_FOOT: &str = "On Foot";
+const MINING: &str = "Mining";
+const SALVAGE: &str = "Salvage";
+const SCANNING: &str = "Scanning";
+
+const ADDED_PREFIX: &str = "added:";
+
+/// The highest added page a row can name.
+pub const MAX_ADDED: u8 = 5;
+
 /// One row of the auto-switch table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageChoice {
     Page(String),
+    /// A page the player added after the official ones, counted from one.
+    Added(u8),
     /// The row's fallback row decides.
     Same,
     DontSwitch,
 }
 
 impl PageChoice {
-    /// Reads a stored row: `none`, `same` where the row has a fallback, or a page name; empty is `None`.
+    /// Reads a stored row: `none`, `same` where the row has a fallback, `added:<n>` or a page name; empty is `None`.
     #[must_use]
     pub fn parse(text: &str, has_fallback: bool) -> Option<Self> {
         match text.trim() {
@@ -26,30 +41,34 @@ impl PageChoice {
             "none" => Some(PageChoice::DontSwitch),
             "same" if has_fallback => Some(PageChoice::Same),
             "same" => None,
+            text if text.starts_with(ADDED_PREFIX) => text[ADDED_PREFIX.len()..]
+                .parse()
+                .ok()
+                .filter(|page| (1..=MAX_ADDED).contains(page))
+                .map(PageChoice::Added),
             name => Some(PageChoice::Page(name.to_owned())),
         }
     }
 
-    /// The page this row names itself, if any.
-    #[must_use]
-    pub fn name(&self) -> Option<&str> {
+    fn pages<'a>(&'a self, default: &'a str, same: RowPages<'a>) -> RowPages<'a> {
         match self {
-            PageChoice::Page(name) => Some(name.as_str()),
-            PageChoice::Same | PageChoice::DontSwitch => None,
-        }
-    }
-
-    fn or_fallback<'a>(&'a self, fallback: Option<&'a str>) -> Option<&'a str> {
-        match self {
-            PageChoice::Page(name) => Some(name.as_str()),
-            PageChoice::Same => fallback,
-            PageChoice::DontSwitch => None,
+            PageChoice::Page(name) => RowPages {
+                added: None,
+                page: Some(name.as_str()),
+            },
+            PageChoice::Added(page) => RowPages {
+                added: Some(*page),
+                page: Some(default),
+            },
+            PageChoice::Same => same,
+            PageChoice::DontSwitch => RowPages::NONE,
         }
     }
 
     fn describe(&self, fallback: &str) -> String {
         match self {
             PageChoice::Page(name) => format!("`{name}`"),
+            PageChoice::Added(page) => format!("your page {page}"),
             PageChoice::Same => format!("same as {fallback}"),
             PageChoice::DontSwitch => "don't switch".to_owned(),
         }
@@ -101,18 +120,33 @@ pub struct SwitchRules {
 impl Default for SwitchRules {
     fn default() -> Self {
         Self {
-            pilot: PageChoice::Page("Flight".to_owned()),
+            pilot: PageChoice::Page(FLIGHT.to_owned()),
             space: PageChoice::Same,
-            crew: PageChoice::Page("Ship".to_owned()),
-            gunner: PageChoice::Page("Ship Weapons".to_owned()),
-            on_foot: PageChoice::Page("On Foot".to_owned()),
+            crew: PageChoice::Page(SHIP.to_owned()),
+            gunner: PageChoice::Page(SHIP_WEAPONS.to_owned()),
+            on_foot: PageChoice::Page(ON_FOOT.to_owned()),
             eva: PageChoice::Same,
-            mining: PageChoice::Page("Mining".to_owned()),
-            salvage: PageChoice::Page("Salvage".to_owned()),
-            scanning: PageChoice::Page("Scanning".to_owned()),
+            mining: PageChoice::Page(MINING.to_owned()),
+            salvage: PageChoice::Page(SALVAGE.to_owned()),
+            scanning: PageChoice::Page(SCANNING.to_owned()),
             submodes_from_crew: true,
         }
     }
+}
+
+/// What one row answers: an added page first, then an official one; neither means stay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowPages<'a> {
+    /// Counted from one.
+    pub added: Option<u8>,
+    pub page: Option<&'a str>,
+}
+
+impl RowPages<'_> {
+    pub const NONE: RowPages<'static> = RowPages {
+        added: None,
+        page: None,
+    };
 }
 
 /// The pages the rules pick for one context, before any deck's own pages are consulted.
@@ -120,78 +154,91 @@ impl Default for SwitchRules {
 pub enum Resolution<'a> {
     /// The context names no page: the regime is unknown, or a vehicle seat has no role.
     NoOpinion,
-    /// A sub mode's page goes first, then the seat page, then its fallback; `None` for all means stay.
+    /// A sub mode's row goes first, then the seat row, then its fallback; no page in any means stay.
     Pages {
-        sub_mode: Option<&'a str>,
-        seat: Option<&'a str>,
-        /// The seat page for a deck that lacks `seat`.
-        seat_fallback: Option<&'a str>,
+        sub_mode: RowPages<'a>,
+        seat: RowPages<'a>,
+        /// The row for a deck that lacks the pages of `seat`.
+        seat_fallback: RowPages<'a>,
     },
 }
 
 impl SwitchRules {
     #[must_use]
     pub fn resolve(&self, context: &GameContext) -> Resolution<'_> {
+        let none = RowPages::NONE;
         let (seat, seat_fallback) = match (context.regime, context.seat.map(|seat| seat.role)) {
-            (Regime::VehicleAtmo, Some(Role::Pilot)) => (self.pilot.name(), None),
+            (Regime::VehicleAtmo, Some(Role::Pilot)) => (self.pilot_row(), none),
             (Regime::VehicleSpace, Some(Role::Pilot)) => {
-                (self.space.or_fallback(self.pilot.name()), None)
+                (self.space.pages(FLIGHT, self.pilot_row()), none)
             }
             (Regime::VehicleAtmo | Regime::VehicleSpace, Some(Role::Crew)) => {
-                (self.crew_page(), None)
+                (self.crew_row(), none)
             }
             (Regime::VehicleAtmo | Regime::VehicleSpace, Some(Role::Gunner)) => {
                 match &self.gunner {
-                    PageChoice::Page(name) => (Some(name.as_str()), self.crew_page()),
-                    PageChoice::Same => (self.crew_page(), None),
-                    PageChoice::DontSwitch => (None, None),
+                    PageChoice::Page(_) | PageChoice::Added(_) => {
+                        (self.gunner.pages(SHIP_WEAPONS, none), self.crew_row())
+                    }
+                    PageChoice::Same => (self.crew_row(), none),
+                    PageChoice::DontSwitch => (none, none),
                 }
             }
-            (Regime::OnFoot, _) => (self.on_foot.name(), None),
-            (Regime::Eva, _) => (self.eva.or_fallback(self.on_foot.name()), None),
+            (Regime::OnFoot, _) => (self.on_foot_row(), none),
+            (Regime::Eva, _) => (self.eva.pages(ON_FOOT, self.on_foot_row()), none),
             (Regime::Unknown, _) | (Regime::VehicleAtmo | Regime::VehicleSpace, None) => {
                 return Resolution::NoOpinion;
             }
         };
         Resolution::Pages {
-            sub_mode: context.seat.and_then(|seat| self.sub_mode_page(seat)),
+            sub_mode: context.seat.map_or(none, |seat| self.sub_mode_row(seat)),
             seat,
             seat_fallback,
         }
     }
 
-    fn crew_page(&self) -> Option<&str> {
-        self.crew.or_fallback(self.pilot.name())
+    fn pilot_row(&self) -> RowPages<'_> {
+        self.pilot.pages(FLIGHT, RowPages::NONE)
     }
 
-    fn sub_mode_page(&self, seat: Seat) -> Option<&str> {
+    fn crew_row(&self) -> RowPages<'_> {
+        self.crew.pages(SHIP, self.pilot_row())
+    }
+
+    #[must_use]
+    pub fn on_foot_row(&self) -> RowPages<'_> {
+        self.on_foot.pages(ON_FOOT, RowPages::NONE)
+    }
+
+    fn sub_mode_row(&self, seat: Seat) -> RowPages<'_> {
         if seat.role != Role::Pilot && !self.submodes_from_crew {
-            return None;
+            return RowPages::NONE;
         }
-        match seat.operator? {
-            OperatorMode::Mining => self.mining.name(),
-            OperatorMode::Salvage => self.salvage.name(),
-            OperatorMode::Scanning => self.scanning.name(),
-            _ => None,
-        }
+        let (row, default) = match seat.operator {
+            Some(OperatorMode::Mining) => (&self.mining, MINING),
+            Some(OperatorMode::Salvage) => (&self.salvage, SALVAGE),
+            Some(OperatorMode::Scanning) => (&self.scanning, SCANNING),
+            _ => return RowPages::NONE,
+        };
+        row.pages(default, RowPages::NONE)
     }
 
-    /// Every page a row names itself, in row order.
+    /// Every official page a row can open without following another row, in row order.
     #[must_use]
     pub fn named_pages(&self) -> Vec<&str> {
         [
-            &self.pilot,
-            &self.space,
-            &self.crew,
-            &self.gunner,
-            &self.on_foot,
-            &self.eva,
-            &self.mining,
-            &self.salvage,
-            &self.scanning,
+            (&self.pilot, FLIGHT),
+            (&self.space, FLIGHT),
+            (&self.crew, SHIP),
+            (&self.gunner, SHIP_WEAPONS),
+            (&self.on_foot, ON_FOOT),
+            (&self.eva, ON_FOOT),
+            (&self.mining, MINING),
+            (&self.salvage, SALVAGE),
+            (&self.scanning, SCANNING),
         ]
         .into_iter()
-        .filter_map(PageChoice::name)
+        .filter_map(|(row, default)| row.pages(default, RowPages::NONE).page)
         .collect()
     }
 }
@@ -237,12 +284,31 @@ mod tests {
         }
     }
 
-    fn pages(sub_mode: Option<&'static str>, seat: Option<&'static str>) -> Resolution<'static> {
+    fn named(page: Option<&'static str>) -> RowPages<'static> {
+        RowPages { added: None, page }
+    }
+
+    fn added(page: u8, then: &'static str) -> RowPages<'static> {
+        RowPages {
+            added: Some(page),
+            page: Some(then),
+        }
+    }
+
+    fn rows(
+        sub_mode: RowPages<'static>,
+        seat: RowPages<'static>,
+        seat_fallback: RowPages<'static>,
+    ) -> Resolution<'static> {
         Resolution::Pages {
             sub_mode,
             seat,
-            seat_fallback: None,
+            seat_fallback,
         }
+    }
+
+    fn pages(sub_mode: Option<&'static str>, seat: Option<&'static str>) -> Resolution<'static> {
+        rows(named(sub_mode), named(seat), RowPages::NONE)
     }
 
     fn gunner_pages(
@@ -250,11 +316,7 @@ mod tests {
         seat: &'static str,
         crew: &'static str,
     ) -> Resolution<'static> {
-        Resolution::Pages {
-            sub_mode,
-            seat: Some(seat),
-            seat_fallback: Some(crew),
-        }
+        rows(named(sub_mode), named(Some(seat)), named(Some(crew)))
     }
 
     fn page(name: &str) -> PageChoice {
@@ -492,6 +554,98 @@ mod tests {
     }
 
     #[test]
+    fn an_added_page_falls_back_to_the_default_page_of_its_row() {
+        let own = |page| PageChoice::Added(page);
+        let rules = SwitchRules {
+            pilot: own(1),
+            space: own(2),
+            crew: own(3),
+            on_foot: own(4),
+            eva: own(5),
+            ..SwitchRules::default()
+        };
+        for (context, seat) in [
+            (at(VehicleAtmo, Some(Pilot), None), added(1, "Flight")),
+            (at(VehicleSpace, Some(Pilot), None), added(2, "Flight")),
+            (at(VehicleAtmo, Some(Crew), None), added(3, "Ship")),
+            (at(OnFoot, None, None), added(4, "On Foot")),
+            (at(Eva, None, None), added(5, "On Foot")),
+        ] {
+            assert_eq!(
+                rules.resolve(&context),
+                rows(RowPages::NONE, seat, RowPages::NONE),
+                "{context:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gunner_added_page_falls_back_to_ship_weapons_then_the_whole_crew_row() {
+        let gunner = at(VehicleAtmo, Some(Gunner), None);
+        for (crew, then) in [
+            (page("Social"), named(Some("Social"))),
+            (PageChoice::Added(2), added(2, "Ship")),
+            (PageChoice::Same, added(3, "Flight")),
+            (PageChoice::DontSwitch, RowPages::NONE),
+        ] {
+            let rules = SwitchRules {
+                pilot: PageChoice::Added(3),
+                gunner: PageChoice::Added(1),
+                crew,
+                ..SwitchRules::default()
+            };
+            assert_eq!(
+                rules.resolve(&gunner),
+                rows(RowPages::NONE, added(1, "Ship Weapons"), then)
+            );
+        }
+    }
+
+    #[test]
+    fn a_sub_mode_added_page_falls_back_to_its_default_page_then_the_seat_row() {
+        let rules = SwitchRules {
+            pilot: PageChoice::Added(2),
+            mining: PageChoice::Added(1),
+            salvage: PageChoice::Added(3),
+            scanning: PageChoice::Added(4),
+            ..SwitchRules::default()
+        };
+        for (mode, row) in [
+            (Mode::Mining, added(1, "Mining")),
+            (Mode::Salvage, added(3, "Salvage")),
+            (Mode::Scanning, added(4, "Scanning")),
+        ] {
+            assert_eq!(
+                rules.resolve(&at(VehicleAtmo, Some(Pilot), Some(mode))),
+                rows(row, added(2, "Flight"), RowPages::NONE)
+            );
+        }
+    }
+
+    #[test]
+    fn a_same_row_takes_the_added_page_and_fallback_of_the_row_it_follows() {
+        let rules = SwitchRules {
+            pilot: PageChoice::Added(1),
+            crew: PageChoice::Same,
+            gunner: PageChoice::Same,
+            on_foot: PageChoice::Added(2),
+            ..SwitchRules::default()
+        };
+        for (context, seat) in [
+            (at(VehicleSpace, Some(Pilot), None), added(1, "Flight")),
+            (at(VehicleAtmo, Some(Crew), None), added(1, "Flight")),
+            (at(VehicleAtmo, Some(Gunner), None), added(1, "Flight")),
+            (at(Eva, None, None), added(2, "On Foot")),
+        ] {
+            assert_eq!(
+                rules.resolve(&context),
+                rows(RowPages::NONE, seat, RowPages::NONE),
+                "{context:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_rules_name_every_page_they_switch_to() {
         assert_eq!(
             SwitchRules::default().named_pages(),
@@ -535,6 +689,29 @@ mod tests {
         );
         assert_eq!(PageChoice::parse(" Ship ", false), Some(page("Ship")));
         assert_eq!(PageChoice::parse("  ", true), None);
+    }
+
+    #[test]
+    fn a_stored_row_reads_added_pages_one_to_five() {
+        for page in 1..=MAX_ADDED {
+            assert_eq!(
+                PageChoice::parse(&format!(" added:{page} "), false),
+                Some(PageChoice::Added(page))
+            );
+        }
+        for bad in ["added:", "added:0", "added:6", "added:x", "added:300"] {
+            assert_eq!(PageChoice::parse(bad, true), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_log_line_names_an_added_page() {
+        let rules = SwitchRules {
+            on_foot: PageChoice::Added(2),
+            ..SwitchRules::default()
+        };
+        assert!(rules.to_string().contains("on foot your page 2,"));
+        assert!(rules.named_pages().contains(&"On Foot"));
     }
 
     #[test]

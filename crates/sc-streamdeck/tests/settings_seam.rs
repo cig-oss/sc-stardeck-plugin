@@ -416,6 +416,63 @@ fn the_page_rows_offer_the_shipped_page_names() {
     assert_eq!(names, Value::Array(shipped));
 }
 
+fn added_page_values() -> Vec<String> {
+    let added = js_constant(&read("propertyinspector/pi.js"), "ADDED_PAGES");
+    added
+        .as_array()
+        .expect("ADDED_PAGES is an array")
+        .iter()
+        .map(|page| {
+            page["value"]
+                .as_str()
+                .expect("an added page has a value")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn page_rows() -> impl Iterator<Item = &'static str> {
+    GLOBAL_SETTINGS
+        .iter()
+        .map(|key| key.name)
+        .filter(|name| name.starts_with("profile_") && name.ends_with("_page"))
+}
+
+#[test]
+fn every_page_row_reads_each_added_page_as_its_own_choice() {
+    let values = added_page_values();
+    assert_eq!(
+        values,
+        ["added:1", "added:2", "added:3", "added:4", "added:5"]
+    );
+    assert_eq!(page_rows().count(), 9);
+    for row in page_rows() {
+        let mut read = vec![settings::GlobalSettings::default()];
+        for value in &values {
+            let (parsed, complaints) =
+                settings::GlobalSettings::parse(&serde_json::json!({ row: value }));
+            assert!(complaints.is_empty(), "{row} {value}: {complaints:?}");
+            assert!(
+                !read.contains(&parsed),
+                "{row} {value} is not its own choice"
+            );
+            read.push(parsed);
+        }
+    }
+}
+
+#[test]
+fn the_plugin_reads_no_added_page_the_inspector_does_not_offer() {
+    let next = format!("added:{}", added_page_values().len() + 1);
+    for row in page_rows() {
+        for value in ["added:0", next.as_str()] {
+            let (_, complaints) =
+                settings::GlobalSettings::parse(&serde_json::json!({ row: value }));
+            assert!(!complaints.is_empty(), "{row} accepts {value}");
+        }
+    }
+}
+
 #[test]
 fn the_decks_list_names_every_deck_this_build_ships_a_profile_for() {
     let kinds = js_constant(&read("propertyinspector/pi.js"), "DECK_KINDS");

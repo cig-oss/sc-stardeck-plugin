@@ -6,6 +6,7 @@ pub mod font;
 pub mod gauge;
 pub mod hold;
 pub mod inop;
+pub mod inop_band;
 pub mod intro;
 pub mod label;
 pub mod lamp;

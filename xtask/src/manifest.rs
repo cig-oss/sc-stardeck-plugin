@@ -386,6 +386,8 @@ struct Profile {
     device_type: u32,
     readonly: bool,
     dont_auto_switch_when_installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_install: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -448,7 +450,19 @@ struct State {
 }
 
 pub fn version() -> String {
-    format!("{}.0", env!("CARGO_PKG_VERSION"))
+    version_with_build(0)
+}
+
+/// `major.minor.patch.build`. The Stream Deck app takes four numbers and no `-beta.1`, so a
+/// prerelease shows the version that it leads to.
+#[must_use]
+pub fn version_with_build(build: u64) -> String {
+    format!(
+        "{}.{}.{}.{build}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+    )
 }
 
 #[must_use]
@@ -506,6 +520,7 @@ pub fn build(_catalog: &Catalog, declarations: &[crate::profiles::Declaration]) 
                 device_type: declaration.device_type,
                 readonly: false,
                 dont_auto_switch_when_installed: true,
+                auto_install: (!declaration.auto_install).then_some(false),
             })
             .collect(),
         applications_to_monitor: ApplicationsToMonitor {

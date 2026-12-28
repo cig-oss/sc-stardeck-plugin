@@ -71,11 +71,31 @@ let globalSettings = null;
 // The allowlist drift, as pushed alongside the list. Null until the plugin reports one.
 let actionDrift = null;
 
+// Whether the plugin uses a game on another computer. Local until the plugin says so.
+let gameIsRemote = false;
+
 // The registration info the app passes the inspector, for its `devices`. Null if it did not parse.
 let registrationInfo = null;
 
+let keyDevice = null;
+
+// The plugin's `[{device, name, pages, names}]`: each attached deck and its official pages.
+let deckPages = [];
+
 // The page names the generated profiles use, in their order. Kept valid JSON: a test parses it.
 const PAGE_NAMES = ["Flight", "Ship", "Ship Weapons", "Ship IFCS", "On Foot", "Social", "Mining", "Salvage", "Scanning"];
+
+// The pages a player adds, by their place after a deck's official ones. Kept valid JSON: a test parses it.
+const ADDED_PAGES = [
+  { "value": "added:1", "label": "Your page 1" },
+  { "value": "added:2", "label": "Your page 2" },
+  { "value": "added:3", "label": "Your page 3" },
+  { "value": "added:4", "label": "Your page 4" },
+  { "value": "added:5", "label": "Your page 5" }
+];
+
+// TODO(verify): the app refuses an eleventh page in a profile.
+const MAX_PAGES = 10;
 
 // The Decks list's name for each device type the app reports. Kept valid JSON: a test parses it.
 const DECK_KINDS = {
@@ -146,6 +166,7 @@ function connectElgatoStreamDeckSocket(inPort, inPropertyInspectorUUID, inRegist
 
   const actionInfo = JSON.parse(inActionInfo);
   actionUuid = actionInfo.action;
+  keyDevice = actionInfo.device;
   settings = (actionInfo.payload && actionInfo.payload.settings) || {};
 
   buildColourControls(document);
@@ -217,6 +238,8 @@ function onPluginMessage(payload) {
   }
   // `none` means the session went away, so the bundled list takes over again rather than a list
   // that described a game which is no longer running.
+  gameIsRemote = payload.remote === true;
+  applyRemote();
   showPassphraseRefused(payload.passphrase_refused === true);
   showPassphraseSource(payload.passphrase_source);
   if (Array.isArray(payload.installed_decks) && globalSettings !== null) {
@@ -226,9 +249,11 @@ function onPluginMessage(payload) {
   liveActions =
     payload.source === 'live' && Array.isArray(payload.actions) ? payload.actions : null;
   actionDrift = payload.drift || null;
+  deckPages = Array.isArray(payload.deck_pages) ? payload.deck_pages : [];
   populateActionPicker(liveActions);
   applySettings();
   renderDrift();
+  renderAddedPages();
 }
 
 function send(payload) {
@@ -477,7 +502,7 @@ function applySettings() {
     if (input.dataset.colour !== undefined || input.dataset.iconPicker !== undefined) {
       continue;
     }
-    const value = settings[input.dataset.setting];
+    const value = settingShown(input.dataset.setting);
     // Some defaults depend on whether there is a background — a gauge's face starts see-through
     // over one — and the control has to show what the plugin will actually do.
     const fallback =
@@ -505,6 +530,21 @@ function applySettings() {
   updateVisibility(section);
   renderColourControls();
   renderIconPickers();
+}
+
+// A press saved without a kind does what its leftover action or shortcut says, and `none` is the
+// first option of every On press list.
+function settingShown(name) {
+  if (name !== 'press_kind') {
+    return settings[name];
+  }
+  if (settings.press_kind) {
+    return settings.press_kind === 'none' ? undefined : settings.press_kind;
+  }
+  if (settings.press_action) {
+    return 'game';
+  }
+  return settings.press_keys ? 'keys' : undefined;
 }
 
 // A control lists one option for two saved values that mean the same: `data-same="saved:shown"`.
@@ -599,6 +639,9 @@ function readInput(input) {
     return Number(input.value);
   }
   const value = typeof input.value === 'string' ? input.value.trim() : input.value;
+  if (value === '' && input.dataset.setting === 'press_kind') {
+    return 'none';
+  }
   if (value === '' && input.dataset.setting !== 'action_name' && input.dataset.setting !== 'field_id') {
     return undefined;
   }
@@ -645,7 +688,7 @@ function updateOutputs(section) {
 function updateHoldable(section) {
   // A trigger's action, or the game action a gauge or lamp has been given as its press.
   const name =
-    settings.action_name || (settings.press_kind === 'game' ? settings.press_action : undefined);
+    settings.action_name || (settingShown('press_kind') === 'game' ? settings.press_action : undefined);
   const known = (list) => (list || []).find((action) => (action.name || action.action_name) === name);
   const entry = known(liveActions) || known(window.SC_ACTIONS);
   const holdable = Boolean(entry && entry.holdable);
@@ -703,7 +746,8 @@ function updateVisibility(section) {
   for (const row of section.querySelectorAll('[data-show-when]')) {
     row.hidden = !row.dataset.showWhen.split('&').every((condition) => {
       const [name, values] = condition.split('=');
-      const current = settings[name] === undefined ? '' : String(settings[name]);
+      const held = settingShown(name);
+      const current = held === undefined ? '' : String(held);
       return values.split(',').includes(current);
     });
   }
@@ -767,7 +811,30 @@ function applyGlobalSettings() {
   }
   renderDecks();
   updateGlobalVisibility();
+  renderAddedPages();
   renderColourControls();
+  showHostProblem();
+  applyRemote();
+}
+
+// A game on another computer has no profile or process on this one to read or watch.
+function applyRemote() {
+  for (const line of document.querySelectorAll('[data-remote-only]')) {
+    line.hidden = !gameIsRemote;
+  }
+  for (const id of ['global-passphrase-from-game', 'global-profile-on-launch']) {
+    const control = document.getElementById(id);
+    if (control) {
+      const wasDisabled = control.disabled;
+      control.disabled = gameIsRemote || globalSettings === null;
+      if (gameIsRemote) {
+        // Only the display changes; the saved choice returns with a local game.
+        control.checked = false;
+      } else if (wasDisabled && !control.disabled) {
+        showGlobal(control);
+      }
+    }
+  }
 }
 
 function showGlobal(input) {
@@ -787,9 +854,9 @@ function showGlobal(input) {
   }
   if (stored !== undefined && stored !== '') {
     input.value = String(stored);
-  } else if (input.type === 'number') {
-    // The placeholder shows the plugin's default.
-    input.value = '';
+  } else if (input.type === 'number' || input.dataset.type === 'host') {
+    // Without a default of its own, the placeholder shows the plugin's default or an example host.
+    input.value = input.dataset.default || '';
   }
 }
 
@@ -797,15 +864,13 @@ function showGlobal(input) {
 // default, and "same" only on a row that has a fallback.
 function pageValue(select) {
   const key = select.dataset.global;
-  const raw = globalSettings[key];
-  const stored = typeof raw === 'string' ? raw.trim() : '';
+  const stored = storedPage(key);
   const seatRow = key === 'profile_crew_page' || key === 'profile_gunner_page';
   if (stored === '' && seatRow && globalSettings.profile_flight_when === 'seat') {
     // The old Flight when "In any vehicle seat" still applies until the row is set.
     return 'same';
   }
-  const crew = globalSettings.profile_crew_page;
-  if (stored === '' && key === 'profile_gunner_page' && typeof crew === 'string' && crew.trim() !== '') {
+  if (stored === '' && key === 'profile_gunner_page' && storedPage('profile_crew_page') !== '') {
     // A gunner seat followed the crew row before it had a row of its own.
     return 'same';
   }
@@ -815,11 +880,22 @@ function pageValue(select) {
   return shippedPage(stored) || stored;
 }
 
-// The shipped page a stored name means, matched as the plugin matches it: trimmed, ASCII case ignored.
+function storedPage(key) {
+  const raw = globalSettings[key];
+  const stored = typeof raw === 'string' ? raw.trim() : '';
+  const unknownAdded = stored.startsWith('added:') && !ADDED_PAGES.some((page) => page.value === stored);
+  return unknownAdded ? '' : stored;
+}
+
 function shippedPage(name) {
+  return findPage(PAGE_NAMES, name);
+}
+
+// Matched as the plugin matches it: trimmed, ASCII case ignored.
+function findPage(names, name) {
   const fold = (text) => text.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   const wanted = fold(name);
-  return PAGE_NAMES.find((page) => fold(page) === wanted) || null;
+  return names.find((page) => fold(page) === wanted) || null;
 }
 
 // What the game accepts: printable ASCII, at most 128 characters once trimmed. `null` means fine.
@@ -831,6 +907,60 @@ function passphraseProblem(text) {
     return 'The passphrase can be at most 128 characters.';
   }
   return null;
+}
+
+// Why the plugin would refuse this host, by the rule in `settings.rs`, `fn usable_host`. `null` means fine.
+function hostProblem(text) {
+  const bracketed = text.match(/^\[(.*)\]$/);
+  const isName = (name) => /^[A-Za-z0-9._-]+$/.test(name);
+  if (!bracketed && isName(text)) {
+    return null;
+  }
+  if (bracketed || text.includes(':')) {
+    const address = bracketed ? bracketed[1] : text;
+    const zone = address.indexOf('%');
+    if (isIpv6(zone < 0 ? address : address.slice(0, zone)) && (zone < 0 || isName(address.slice(zone + 1)))) {
+      return null;
+    }
+  }
+  if (/^([^:/]+|\[.*\]):\d+$/.test(text)) {
+    return 'Enter only the address or name here. The port goes in the Port field.';
+  }
+  return 'Use an IP address or a computer name, such as 192.168.1.20 or GAMING-PC.';
+}
+
+function isIpv6(text) {
+  const sides = text.split('::');
+  if (sides.length > 2) {
+    return false;
+  }
+  const last = sides[sides.length - 1].split(':');
+  const octet = '(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+  if (new RegExp('^' + octet + '(\\.' + octet + '){3}$').test(last[last.length - 1])) {
+    // A closing IPv4 address stands for two groups.
+    last.splice(-1, 1, '0', '0');
+    sides[sides.length - 1] = last.join(':');
+  }
+  const groups = sides.flatMap((side) => (side === '' ? [] : side.split(':')));
+  return groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))
+    && (sides.length === 2 ? groups.length < 8 : groups.length === 8);
+}
+
+function showHostProblem() {
+  const input = document.getElementById('global-host');
+  const hint = document.getElementById('global-host-error');
+  if (!input || !hint || globalSettings === null) {
+    return;
+  }
+  const text = input.value.trim();
+  let problem = null;
+  if (text !== '') {
+    problem = hostProblem(text);
+  } else if (globalSettings.remote_enabled === true) {
+    problem = 'Enter the address or name of the computer that runs the game.';
+  }
+  hint.textContent = problem || '';
+  hint.hidden = problem === null;
 }
 
 function showPassphraseError(problem) {
@@ -852,8 +982,8 @@ function showPassphraseSource(source) {
     text = 'Using the passphrase from the game (' + source.game + ').';
   } else if (source === 'manual') {
     const box = document.getElementById('global-passphrase-from-game');
-    if (box && box.checked) {
-      text = 'Game profile not found; using the passphrase below.';
+    if (box && box.checked && !gameIsRemote) {
+      text = 'Game profile not found; using the passphrase above.';
     }
   }
   hint.textContent = text || '';
@@ -876,6 +1006,9 @@ function showPassphraseRefused(refused) {
 function numberInRange(input, text) {
   const number = Number(text);
   if (!Number.isFinite(number)) {
+    return null;
+  }
+  if (input.dataset.whole !== undefined && !Number.isInteger(number)) {
     return null;
   }
   const min = input.min === undefined || input.min === '' ? -Infinity : Number(input.min);
@@ -908,6 +1041,7 @@ function bindGlobals() {
       } else if (input.dataset.type === 'number' && value === '') {
         // An emptied number field goes back to the plugin's default.
         delete globalSettings[key];
+        showGlobal(input);
       } else if (input.dataset.type === 'number') {
         const number = numberInRange(input, value);
         if (number === null) {
@@ -925,6 +1059,15 @@ function bindGlobals() {
         }
         globalSettings[key] = value;
         input.value = value;
+      } else if (input.dataset.type === 'host' && value === '') {
+        delete globalSettings[key];
+      } else if (input.dataset.type === 'host') {
+        if (hostProblem(value) !== null) {
+          showHostProblem();
+          return;
+        }
+        globalSettings[key] = value;
+        input.value = value;
       } else if (input.dataset.type === 'bool') {
         globalSettings[key] = value === 'true';
       } else {
@@ -932,6 +1075,7 @@ function bindGlobals() {
       }
       saveGlobalSettings();
       updateGlobalVisibility();
+      showHostProblem();
     });
   }
 
@@ -949,7 +1093,12 @@ function bindGlobals() {
       if (globalSettings === null) {
         return;
       }
-      Object.assign(globalSettings, JSON.parse(JSON.stringify(AUTO_SWITCH_DEFAULTS)));
+      const defaults = JSON.parse(JSON.stringify(AUTO_SWITCH_DEFAULTS));
+      if (gameIsRemote) {
+        // Its box is disabled and shown unticked, so the change would not be seen.
+        delete defaults.profile_on_launch;
+      }
+      Object.assign(globalSettings, defaults);
       // A key the panel no longer writes; Reset removes it.
       delete globalSettings.profile_flight_when;
       saveGlobalSettings();
@@ -997,6 +1146,7 @@ function bindGlobals() {
 
 function saveGlobalSettings() {
   send({ event: 'setGlobalSettings', context: piUuid, payload: globalSettings });
+  renderAddedPages();
   renderColourControls();
 }
 
@@ -1367,12 +1517,15 @@ function renderIconPickers() {
   }
 }
 
-// A page row offers the shipped pages, its fallback if it has one, and Don't switch. A stored name
-// of the player's own is added as "(custom)", so a <select> cannot silently blank it.
+// A page row offers the shipped and added pages, its fallback if it has one, and Don't switch. A
+// stored name of the player's own is added as "(custom)", so a <select> cannot silently blank it.
 function fillPageSelect(select, value) {
   select.textContent = '';
   for (const name of PAGE_NAMES) {
     select.appendChild(option(name, name));
+  }
+  for (const page of ADDED_PAGES) {
+    select.appendChild(option(page.value, page.label));
   }
   if (select.dataset.pages) {
     select.appendChild(option('same', select.dataset.pages));
@@ -1384,6 +1537,129 @@ function fillPageSelect(select, value) {
   }
 }
 
+function renderAddedPages() {
+  for (const select of document.querySelectorAll('select[data-pages]')) {
+    const line = document.getElementById(select.id + '-added');
+    if (line) {
+      line.textContent = addedPageLine(select);
+      line.hidden = line.textContent === '';
+    }
+  }
+
+  const hint = document.getElementById('nav-page-hint');
+  if (hint) {
+    const official = officialPages(keyDevice);
+    const known = official !== null && official < MAX_PAGES;
+    hint.textContent = known ? 'Pages you add start at ' + (official + 1) + ' on this deck.' : '';
+    hint.hidden = !known;
+  }
+}
+
+function officialPages(device) {
+  const deck = deckPages.find((entry) => entry && entry.device === device);
+  return deck && Number.isInteger(deck.pages) ? deck.pages : null;
+}
+
+// The registration info names only the decks that were connected when the inspector opened.
+function attachedDecks() {
+  const known = connectedDecks();
+  const late = deckPages
+    .filter((entry) => entry && !known.some((device) => device.id === entry.device))
+    .map((entry) => ({ id: entry.device, name: entry.name }));
+  return [...known, ...late];
+}
+
+function addedPageLine(select) {
+  const added = globalSettings === null
+    ? -1
+    : ADDED_PAGES.findIndex((page) => page.value === pageValue(select));
+  if (added === -1) {
+    return '';
+  }
+  const off = new Set(decksOff());
+  const opens = [];
+  const full = [];
+  const fallbacks = new Map();
+  for (const device of attachedDecks()) {
+    const official = officialPages(device.id);
+    if (official === null || off.has(device.id)) {
+      continue;
+    }
+    const page = official + added + 1;
+    const name = device.name || device.id;
+    const fallback = addedFallback(select.dataset.global, added + 1, device.id);
+    fallbacks.set(fallback, [...(fallbacks.get(fallback) || []), name]);
+    if (page > MAX_PAGES) {
+      full.push(name);
+    } else {
+      opens.push('page ' + page + ' on ' + name);
+    }
+  }
+  if (opens.length === 0 && full.length === 0) {
+    return '';
+  }
+  const sentences = [];
+  if (opens.length > 0) {
+    sentences.push('Opens ' + inWords(opens) + '.');
+  }
+  if (full.length > 0) {
+    sentences.push('There is no room for it on ' + inWords(full) + '.');
+  }
+  for (const [page, names] of fallbacks) {
+    const decks = fallbacks.size === 1 ? 'A deck without that page' : 'Without that page, ' + inWords(names);
+    const many = fallbacks.size > 1 && names.length > 1;
+    const stays = many ? ' stay on their current pages' : ' stays on its current page';
+    sentences.push(decks + (page === null ? stays : (many ? ' open ' : ' opens ') + page) + '.');
+  }
+  return sentences.join(' ');
+}
+
+const FOLLOWED_ROWS = {
+  profile_space_page: 'profile_flight_page',
+  profile_crew_page: 'profile_flight_page',
+  profile_gunner_page: 'profile_crew_page',
+  profile_eva_page: 'profile_on_foot_page',
+};
+
+// What a row asks for, with "Same as" followed: an added page's number or 0, and an official page or null.
+function pageRow(key) {
+  const value = pageValue(document.querySelector('select[data-global="' + key + '"]'));
+  if (value === 'same') {
+    return pageRow(FOLLOWED_ROWS[key]);
+  }
+  const added = ADDED_PAGES.findIndex((page) => page.value === value) + 1;
+  if (added === 0) {
+    return { added, page: value === 'none' ? null : value };
+  }
+  const page = AUTO_SWITCH_DEFAULTS[key];
+  return { added, page: page === 'same' ? AUTO_SWITCH_DEFAULTS[FOLLOWED_ROWS[key]] : page };
+}
+
+// The page `device` opens when it lacks added page `added`, or null when it stays where it is.
+function addedFallback(key, added, device) {
+  const deck = deckPages.find((entry) => entry && entry.device === device);
+  const shipped = (page) => (page === null ? null : findPage(deck.names || [], page));
+  const own = shipped(pageRow(key).page);
+  if (own !== null || key !== 'profile_gunner_page') {
+    return own;
+  }
+  const crew = pageRow('profile_crew_page');
+  if (crew.added > 0 && crew.added !== added && deck.pages + crew.added <= MAX_PAGES) {
+    return "the crew seat's page";
+  }
+  return shipped(crew.page);
+}
+
+function inWords(items) {
+  return items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
+}
+
+function connectedDecks() {
+  return (
+    registrationInfo && Array.isArray(registrationInfo.devices) ? registrationInfo.devices : []
+  ).filter((device) => device && typeof device.id === 'string' && device.id !== '');
+}
+
 // One tick per deck the app reports, ticked unless its id is in profile_decks_off.
 function renderDecks() {
   const box = document.getElementById('global-decks');
@@ -1391,9 +1667,7 @@ function renderDecks() {
     return;
   }
   box.textContent = '';
-  const devices = (
-    registrationInfo && Array.isArray(registrationInfo.devices) ? registrationInfo.devices : []
-  ).filter((device) => device && typeof device.id === 'string' && device.id !== '');
+  const devices = connectedDecks();
   if (devices.length === 0) {
     const none = document.createElement('span');
     none.textContent = 'No deck connected';

@@ -50,10 +50,12 @@ pub struct Declaration {
     pub manifest_name: String,
     pub bundle_path: String,
     pub device_type: u32,
+    /// A fresh install imports it; otherwise the app imports it on the first switch.
+    pub auto_install: bool,
 }
 
 impl Declaration {
-    fn of(deck: &Deck) -> Result<Self> {
+    fn of(deck: &Deck, auto_install: bool) -> Result<Self> {
         let Some(device_type) = deck.device.profile_device_type else {
             bail!(
                 "profiles.toml gives the {} no `profile_device_type`, so `{}` cannot be declared \
@@ -67,6 +69,7 @@ impl Declaration {
             manifest_name: format!("{PROFILES_DIR}/{}", deck.name),
             bundle_path: format!("{PROFILES_DIR}/{}{BUNDLE_SUFFIX}", deck.name),
             device_type,
+            auto_install,
         })
     }
 }
@@ -201,11 +204,14 @@ impl Bundles {
 
         let mut files = Vec::new();
         let mut images = Vec::new();
-        let mut declarations = Vec::new();
+        let mut declarations: Vec<Declaration> = Vec::new();
         let mut summary = Vec::new();
 
         for deck in &decks {
-            declarations.push(Declaration::of(deck)?);
+            let first_of_type = declarations
+                .iter()
+                .all(|earlier| Some(earlier.device_type) != deck.device.profile_device_type);
+            declarations.push(Declaration::of(deck, first_of_type)?);
             let mut bundle = Bundle::build(deck, catalog, &presets)
                 .with_context(|| format!("building `{}`", deck.name))?;
             summary.push(bundle.describe(deck));

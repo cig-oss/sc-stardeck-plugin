@@ -280,7 +280,9 @@ pub struct SetFeedbackLayoutPayload {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SwitchToProfilePayload {
-    pub profile: String,
+    /// `None` returns the deck to its previous profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// Zero-based page within the profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,

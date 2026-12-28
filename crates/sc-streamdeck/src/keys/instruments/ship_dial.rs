@@ -347,6 +347,21 @@ pub fn render(
     already_showing: impl FnOnce(&str) -> bool,
 ) -> Option<KeyUpdate> {
     let marks = Marks::offline_only(ctx);
+    render_marked(context, key, ctx, dial, view, watch, marks, already_showing)
+}
+
+/// [`render`] with the caller's marks.
+#[allow(clippy::too_many_arguments)] // the dial's inputs and its marks
+pub fn render_marked(
+    context: &str,
+    key: &KeyInstance,
+    ctx: &RenderContext<'_>,
+    dial: ShipDial,
+    view: &ShipView,
+    watch: &Watch,
+    marks: Marks,
+    already_showing: impl FnOnce(&str) -> bool,
+) -> Option<KeyUpdate> {
     let document = picture(key, ctx, dial, view, watch, marks);
     let digest = format!(
         "ship{:x}{}",
@@ -388,8 +403,8 @@ fn picture(
         },
         logo: style.logo,
     };
-    // The stale picture is the dial's own; only the OFFLINE band shrinks it.
-    segment(&look, live, marks.veiled(), |svg, ink| page.draw(svg, ink))
+    // The stale picture is the dial's own; only the OFFLINE and INOP bands shrink it.
+    segment(&look, live, marks.banded(), |svg, ink| page.draw(svg, ink))
 }
 
 fn logo_paint(colour: LogoColour, ink: &Ink) -> maker::Paint {

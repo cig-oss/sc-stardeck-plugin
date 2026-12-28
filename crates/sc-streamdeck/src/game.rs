@@ -63,26 +63,49 @@ impl GameSupervisor {
 
     /// Redials if the task is already running.
     pub fn set_addr(&mut self, addr: impl Into<String>, logger: &Arc<Logger>) {
-        let addr = addr.into();
-        if addr == self.addr {
-            return;
-        }
-        self.addr = addr;
-        self.redial(&format!("redialling at {}", self.addr), logger);
+        let passphrase = self.passphrase.clone(); // clone: `set_target` stores what it is given
+        self.set_target(addr.into(), passphrase, logger);
     }
 
     /// Closes any open stream and redials with the new passphrase if the task is running.
     pub fn set_passphrase(&mut self, passphrase: Option<Passphrase>, logger: &Arc<Logger>) {
-        if passphrase == self.passphrase {
+        let addr = self.addr.clone(); // clone: `set_target` stores what it is given
+        self.set_target(addr, passphrase, logger);
+    }
+
+    /// Changes both in one redial, so no address is dialled with another's passphrase.
+    pub fn set_target(
+        &mut self,
+        addr: String,
+        passphrase: Option<Passphrase>,
+        logger: &Arc<Logger>,
+    ) {
+        let moved = addr != self.addr;
+        if !moved && passphrase == self.passphrase {
             return;
         }
+        self.addr = addr;
         self.passphrase = passphrase;
-        self.redial("the telemetry passphrase changed; redialling", logger);
+        if moved {
+            self.redial(&format!("redialling at {}", self.addr), logger);
+        } else {
+            self.redial("the telemetry passphrase changed; redialling", logger);
+        }
+    }
+
+    /// Later dials retry fast until `fast_until`; the task running now is left alone.
+    pub fn expect_launch(&mut self, fast_until: Instant) {
+        self.fast_until = Some(fast_until);
+    }
+
+    /// Later dials retry at the normal pace.
+    pub fn end_launch(&mut self) {
+        self.fast_until = None;
     }
 
     /// Starts the task, or replaces any task not connected, retrying fast until `fast_until`.
     pub fn relaunch(&mut self, fast_until: Instant, logger: &Arc<Logger>) {
-        self.fast_until = Some(fast_until);
+        self.expect_launch(fast_until);
         if self.is_running() && self.is_connected() {
             return;
         }
@@ -120,8 +143,12 @@ impl GameSupervisor {
         }
     }
 
-    pub fn reconnect_now(&self) {
-        if let Some(task) = &self.task {
+    /// Tries again now. After a refusal, makes one new try with the same passphrase, no sooner than
+    /// the game's throttle allows; presses during that wait add no try.
+    pub fn reconnect_now(&mut self) {
+        if self.is_running() && self.status() == ConnectionStatus::Unauthenticated {
+            self.respawn();
+        } else if let Some(task) = &self.task {
             task.reconnect_now();
         }
     }
@@ -303,6 +330,37 @@ mod passphrase_tests {
         supervisor.abort();
     }
 
+    #[tokio::test]
+    async fn a_new_address_and_passphrase_redial_once() {
+        let logger = Arc::new(Logger::new(unbounded_channel().0));
+        let guarded = |passphrase: &'static str| {
+            MockServer::builder()
+                .frames(sample_frames(1))
+                .passphrase(passphrase)
+                .start()
+        };
+        let old = guarded("old-words-here").await;
+        let new = guarded("new-words-here").await;
+        let mut supervisor = GameSupervisor::new(old.addr().to_string());
+        supervisor.set_passphrase(Passphrase::parse("wrong").expect("valid"), &logger);
+        supervisor.start();
+        wait_for(&supervisor, &ConnectionStatus::Unauthenticated).await;
+        let refused_at = std::time::Instant::now();
+
+        let target = || Passphrase::parse("new-words-here").expect("valid");
+        supervisor.set_target(new.addr().to_string(), target(), &logger);
+        assert!(supervisor.take_restarted());
+        wait_for(&supervisor, &ConnectionStatus::Connected).await;
+        assert!(refused_at.elapsed() >= stream::AUTH_RETRY_GAP);
+        assert_eq!(new.counters().rejected_calls, 0);
+        assert_eq!(new.counters().list_actions_calls.len(), 1);
+        assert_eq!(old.counters().rejected_calls, 1);
+
+        supervisor.set_target(new.addr().to_string(), target(), &logger);
+        assert!(!supervisor.take_restarted(), "nothing changed");
+        supervisor.abort();
+    }
+
     fn launch_deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(180)
     }
@@ -316,6 +374,35 @@ mod passphrase_tests {
         supervisor.relaunch(deadline, &logger);
         assert!(supervisor.is_running());
         assert_eq!(supervisor.dial().fast_until, Some(deadline));
+        supervisor.abort();
+    }
+
+    #[tokio::test]
+    async fn presses_after_a_refusal_make_one_try_after_the_gap() {
+        let logger = Arc::new(Logger::new(unbounded_channel().0));
+        let mock = MockServer::builder()
+            .frames(sample_frames(1))
+            .passphrase("right-words-here")
+            .start()
+            .await;
+        let mut supervisor = GameSupervisor::new(mock.addr().to_string());
+        supervisor.set_passphrase(Passphrase::parse("held-words").expect("valid"), &logger);
+        supervisor.start();
+        wait_for(&supervisor, &ConnectionStatus::Unauthenticated).await;
+        let refused_at = std::time::Instant::now();
+
+        for _ in 0..6 {
+            supervisor.reconnect_now();
+        }
+        wait_for(&supervisor, &ConnectionStatus::Unauthenticated).await;
+        assert!(refused_at.elapsed() >= stream::AUTH_RETRY_GAP);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(mock.counters().rejected_calls, 2);
+
+        mock.reconfigure(|behaviour| behaviour.passphrase = Some("held-words".into()));
+        supervisor.reconnect_now();
+        wait_for(&supervisor, &ConnectionStatus::Connected).await;
+        assert_eq!(mock.counters().rejected_calls, 2);
         supervisor.abort();
     }
 
@@ -361,6 +448,22 @@ mod passphrase_tests {
         supervisor.relaunch(deadline, &logger);
         assert!(!supervisor.take_restarted());
         assert!(supervisor.is_connected());
+        assert_eq!(supervisor.dial().fast_until, Some(deadline));
+        supervisor.abort();
+    }
+
+    #[tokio::test]
+    async fn an_expected_launch_waits_for_the_next_target() {
+        let logger = Arc::new(Logger::new(unbounded_channel().0));
+        let mut supervisor = GameSupervisor::new("127.0.0.1:1");
+        supervisor.start();
+        let deadline = launch_deadline();
+
+        supervisor.expect_launch(deadline);
+        assert!(!supervisor.take_restarted());
+
+        supervisor.set_target("127.0.0.1:2".to_owned(), None, &logger);
+        assert!(supervisor.take_restarted());
         assert_eq!(supervisor.dial().fast_until, Some(deadline));
         supervisor.abort();
     }

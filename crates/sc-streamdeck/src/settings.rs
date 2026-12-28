@@ -1,6 +1,6 @@
 //! Global and per-key settings, parsed defensively: a bad value is a complaint plus a default.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use serde_json::Value;
 
@@ -416,18 +416,26 @@ impl GlobalSettings {
                 .map(str::trim)
                 .filter(|host| !host.is_empty())
             {
+                Some(host) if !usable_host(host) => complaints.push(format!(
+                    "host {host} is not an IP address or a computer name; staying on \
+                     {DEFAULT_HOST}"
+                )),
                 Some(host) if is_loopback(host) || parsed.remote_enabled => {
                     parsed.host = host.to_owned();
                 }
-                Some(host) => complaints.push(format!(
-                    "host {host} is not loopback and remote_enabled is off; staying on \
-                     {DEFAULT_HOST}"
-                )),
+                // The inspector keeps the host while the game is on this PC.
+                Some(_) => {}
                 None => complaints.push(format!("host {value} is not a non-empty string")),
             }
         }
 
         (parsed, complaints)
+    }
+
+    /// Whether the game in use is on another computer.
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        self.remote_enabled && !is_loopback(&self.host)
     }
 
     pub fn addr(&self) -> String {
@@ -569,7 +577,8 @@ impl AutoSwitchSettings {
             match text.and_then(|text| PageChoice::parse(text, has_fallback)) {
                 Some(choice) => *row = choice,
                 None => complaints.push(format!(
-                    "{key} {value} is not a page name or {}; using the default",
+                    "{key} {value} is not a page name, added:1 to added:{} or {}; using the default",
+                    crate::switching::MAX_ADDED,
                     if has_fallback { "none/same" } else { "none" }
                 )),
             }
@@ -579,7 +588,7 @@ impl AutoSwitchSettings {
             settings
                 .get(key)
                 .and_then(Value::as_str)
-                .is_some_and(|text| !text.trim().is_empty())
+                .is_some_and(|text| PageChoice::parse(text, true).is_some())
         };
         if named(PROFILE_CREW_PAGE) && !named(PROFILE_GUNNER_PAGE) {
             rules.gunner = PageChoice::Same;
@@ -630,6 +639,29 @@ fn read_seconds(
             range.end()
         )),
     }
+}
+
+/// An IP address or a computer name, with no scheme, path or port.
+fn usable_host(text: &str) -> bool {
+    let bracketed = text
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    if bracketed.is_some() || text.contains(':') {
+        let address = bracketed.unwrap_or(text);
+        let (address, zone) = match address.split_once('%') {
+            Some((address, zone)) => (address, Some(zone)),
+            None => (address, None),
+        };
+        return address.parse::<Ipv6Addr>().is_ok() && zone.is_none_or(is_name);
+    }
+    is_name(text)
+}
+
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -1518,9 +1550,9 @@ macro_rules! global {
 /// Every key `GlobalSettings::parse` reads.
 pub const GLOBAL_SETTINGS: &[GlobalKey] = &[
     global!("log_level", r#""debug""#, false),
-    global!("host", r#""localhost""#, false),
-    global!("port", "2943", false),
-    global!("remote_enabled", "true", false),
+    global!("host", r#""localhost""#, true),
+    global!("port", "2943", true),
+    global!("remote_enabled", "true", true),
     global!(PASSPHRASE, r#""pilot-vanguard-missile""#, true),
     global!("max_emit_rate", "120", false),
     global!(AUTO_PROFILE_SWITCH, "false", true),
@@ -2144,7 +2176,7 @@ mod tests {
     fn a_remote_host_needs_remote_enabled() {
         let (settings, complaints) = GlobalSettings::parse(&json!({ "host": "192.168.1.20" }));
         assert_eq!(settings.host, DEFAULT_HOST);
-        assert_eq!(complaints.len(), 1, "{complaints:?}");
+        assert!(complaints.is_empty(), "{complaints:?}");
 
         let (settings, complaints) = GlobalSettings::parse(&json!({
             "host": "192.168.1.20",
@@ -2152,6 +2184,191 @@ mod tests {
         }));
         assert_eq!(settings.host, "192.168.1.20");
         assert_eq!(settings.addr(), "192.168.1.20:2942");
+        assert!(complaints.is_empty(), "{complaints:?}");
+    }
+
+    #[test]
+    fn remote_needs_the_switch_and_a_host_off_this_computer() {
+        for (settings, remote, host) in [
+            (
+                json!({ "remote_enabled": true, "host": "192.168.1.20" }),
+                true,
+                "192.168.1.20",
+            ),
+            (
+                json!({ "remote_enabled": false, "host": "192.168.1.20" }),
+                false,
+                DEFAULT_HOST,
+            ),
+            (
+                json!({ "remote_enabled": true, "host": "localhost" }),
+                false,
+                "localhost",
+            ),
+            (
+                json!({ "remote_enabled": true, "host": "::1" }),
+                false,
+                "::1",
+            ),
+            (json!({ "remote_enabled": true }), false, DEFAULT_HOST),
+        ] {
+            let (parsed, _) = GlobalSettings::parse(&settings);
+            assert_eq!(parsed.is_remote(), remote, "{settings}");
+            assert_eq!(parsed.host, host, "{settings}");
+        }
+    }
+
+    #[test]
+    fn a_host_is_an_address_or_a_computer_name() {
+        let parse =
+            |host: &str| GlobalSettings::parse(&json!({ "remote_enabled": true, "host": host }));
+        for host in [
+            "192.168.1.20",
+            "GAMING-PC",
+            "gaming_pc",
+            "game.lan",
+            "game.lan.",
+            "fe80::1",
+            "[fe80::1]",
+            "fe80::1%12",
+            "localhost",
+        ] {
+            let (settings, complaints) = parse(host);
+            assert_eq!(settings.host, host);
+            assert!(complaints.is_empty(), "{host}: {complaints:?}");
+        }
+        for host in [
+            "http://x",
+            "a/b",
+            "a b",
+            "192.168.1.20:2942",
+            "game.lan:2942",
+            "[::1]:2942",
+            "[::1",
+            "[game.lan]",
+            "fe80::1%",
+        ] {
+            let (settings, complaints) = parse(host);
+            assert_eq!(settings.host, DEFAULT_HOST, "{host}");
+            assert!(!settings.is_remote(), "{host}");
+            assert_eq!(complaints.len(), 1, "{host}: {complaints:?}");
+        }
+    }
+
+    #[test]
+    fn settings_saved_by_1_0_1_read_the_same() {
+        use crate::render::intro::{Direction, IntroConfig, IntroStyle, Size, Speed, Wave};
+        use crate::style::Rgb;
+        use crate::switching::{ManualMode, PageChoice, SwitchRules};
+        use std::time::Duration;
+
+        let mut saved = json!({
+            "log_level": "debug",
+            "max_emit_rate": 120,
+            PASSPHRASE: "pilot-vanguard-missile",
+            AUTO_PROFILE_SWITCH: false,
+            AUTO_PROFILE_SWITCH_PROMPTED: true,
+            DEAD_TIMEOUT: "12",
+            KEY_INTRO: "fade",
+            KEY_INTRO_SPEED: "slow",
+            KEY_INTRO_DIRECTION: "up",
+            KEY_INTRO_SIZE: "small",
+            KEY_INTRO_COLOR: "#ff0000",
+            KEY_INTRO_WAVE: "rows",
+            DEMO_MODE: "data",
+            PROFILE_FLIGHT_WHEN: "seat",
+            PROFILE_FLIGHT_PAGE: "Ship",
+            PROFILE_SPACE_PAGE: "Ship",
+            PROFILE_CREW_PAGE: "same",
+            PROFILE_GUNNER_PAGE: "Mining",
+            PROFILE_ON_FOOT_PAGE: "Social",
+            PROFILE_EVA_PAGE: "none",
+            PROFILE_MINING_PAGE: "none",
+            PROFILE_SALVAGE_PAGE: "none",
+            PROFILE_SCANNING_PAGE: "none",
+            PROFILE_SUBMODES_FROM_CREW: false,
+            PROFILE_SWITCH_DELAY: "0.5",
+            PROFILE_ALTITUDE_DELAY: "5",
+            PROFILE_MANUAL: "hold",
+            PROFILE_MANUAL_RETURN: "60",
+            PROFILE_DECKS_OFF: ["DEVICE0"],
+            PROFILE_ON_LAUNCH: false,
+            PASSPHRASE_FROM_GAME: false,
+            INSTALLED_DECKS: ["DEVICE1"],
+            TERRAIN_CAUTION: "900",
+            TERRAIN_WARNING: "600",
+            TERRAIN_CRITICAL: "50",
+            TERRAIN_WHEN: "always",
+        });
+        for role in Role::ALL {
+            saved[role.setting()] = json!("#123456");
+        }
+        for key in GLOBAL_SETTINGS {
+            let new = matches!(key.name, "host" | "port" | "remote_enabled");
+            assert_eq!(saved.get(key.name).is_none(), new, "{}", key.name);
+        }
+
+        let theme = Role::ALL
+            .into_iter()
+            .fold(crate::style::Theme::default(), |theme, role| {
+                theme.with(role, Rgb::parse("#123456").expect("a colour"))
+            });
+        let expected = GlobalSettings {
+            log_level: LogLevel::Debug,
+            host: DEFAULT_HOST.to_owned(),
+            port: DEFAULT_PORT,
+            auto_profile_switch: false,
+            auto_profile_switch_prompted: true,
+            remote_enabled: false,
+            passphrase: sc_telemetry_client::Passphrase::parse("pilot-vanguard-missile")
+                .expect("a passphrase"),
+            max_emit_rate: 120,
+            dead_timeout: Some(Duration::from_secs(12)),
+            demo_mode: crate::demo::DemoMode::Data,
+            auto_switch: AutoSwitchSettings {
+                rules: SwitchRules {
+                    pilot: page("Ship"),
+                    space: page("Ship"),
+                    crew: PageChoice::Same,
+                    gunner: page("Mining"),
+                    on_foot: page("Social"),
+                    eva: PageChoice::DontSwitch,
+                    mining: PageChoice::DontSwitch,
+                    salvage: PageChoice::DontSwitch,
+                    scanning: PageChoice::DontSwitch,
+                    submodes_from_crew: false,
+                },
+                delays: crate::context::Delays {
+                    switch: Duration::from_millis(500),
+                    altitude: Duration::from_secs(5),
+                },
+                manual: ManualMode::Hold,
+                manual_return: Duration::from_secs(60),
+                decks_off: ["DEVICE0".to_owned()].into(),
+            },
+            key_intro: IntroConfig {
+                style: IntroStyle::Fade,
+                speed: Speed::Slow,
+                direction: Direction::Up,
+                size: Size::Small,
+                color: Shade::parse("#ff0000").expect("a colour"),
+                wave: Wave::Rows,
+            },
+            theme,
+            terrain: TerrainConfig {
+                caution: 900,
+                warning: 600,
+                critical: 50,
+                when: TerrainWhen::Always,
+            },
+            profile_on_launch: false,
+            passphrase_from_game: false,
+            installed_decks: ["DEVICE1".to_owned()].into(),
+        };
+        let (settings, complaints) = GlobalSettings::parse(&saved);
+        assert_eq!(settings, expected);
+        assert_eq!(settings.addr(), "127.0.0.1:2942");
+        assert!(!settings.is_remote());
         assert!(complaints.is_empty(), "{complaints:?}");
     }
 
@@ -2390,6 +2607,48 @@ mod tests {
         assert!(complaints.is_empty(), "{complaints:?}");
         assert_eq!(parsed.delays.switch, Duration::from_secs(5));
         assert_eq!(parsed.manual_return, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn every_page_row_reads_an_added_page() {
+        use crate::switching::PageChoice;
+
+        for key in [
+            PROFILE_FLIGHT_PAGE,
+            PROFILE_SPACE_PAGE,
+            PROFILE_CREW_PAGE,
+            PROFILE_GUNNER_PAGE,
+            PROFILE_ON_FOOT_PAGE,
+            PROFILE_EVA_PAGE,
+            PROFILE_MINING_PAGE,
+            PROFILE_SALVAGE_PAGE,
+            PROFILE_SCANNING_PAGE,
+        ] {
+            let (parsed, complaints) = auto_switch(json!({ key: "added:2" }));
+            assert!(complaints.is_empty(), "{key}: {complaints:?}");
+            let rules = &parsed.rules;
+            let row = match key {
+                PROFILE_FLIGHT_PAGE => &rules.pilot,
+                PROFILE_SPACE_PAGE => &rules.space,
+                PROFILE_CREW_PAGE => &rules.crew,
+                PROFILE_GUNNER_PAGE => &rules.gunner,
+                PROFILE_ON_FOOT_PAGE => &rules.on_foot,
+                PROFILE_EVA_PAGE => &rules.eva,
+                PROFILE_MINING_PAGE => &rules.mining,
+                PROFILE_SALVAGE_PAGE => &rules.salvage,
+                _ => &rules.scanning,
+            };
+            assert_eq!(row, &PageChoice::Added(2), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_bad_added_page_is_an_unset_row() {
+        for key in [PROFILE_CREW_PAGE, PROFILE_GUNNER_PAGE, PROFILE_MINING_PAGE] {
+            let (parsed, complaints) = auto_switch(json!({ key: "added:6" }));
+            assert_eq!(parsed, AutoSwitchSettings::default(), "{key}");
+            assert_eq!(complaints.len(), 1, "{key}: {complaints:?}");
+        }
     }
 
     #[test]

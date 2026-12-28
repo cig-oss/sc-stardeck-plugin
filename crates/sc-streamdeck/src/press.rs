@@ -60,11 +60,12 @@ pub enum PressAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stroke {
     Scan(u16),
-    Extended(Extended),
+    Named(Named),
 }
 
+/// Keys that share a scan code with another key, so a raw scan code can press the wrong one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Extended {
+pub enum Named {
     Up,
     Down,
     Left,
@@ -77,6 +78,17 @@ pub enum Extended {
     PageDown,
     RightCtrl,
     RightAlt,
+    Num0,
+    Num1,
+    Num2,
+    Num3,
+    Num4,
+    Num5,
+    Num6,
+    Num7,
+    Num8,
+    Num9,
+    NumDecimal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +146,7 @@ fn is_modifier(name: &str) -> bool {
 }
 
 fn stroke(name: &str) -> Option<Stroke> {
-    use Stroke::{Extended as X, Scan};
+    use Stroke::{Named as X, Scan};
     let lower = name.to_ascii_lowercase();
     let scan = |code: u16| Some(Scan(code));
 
@@ -170,20 +182,20 @@ fn stroke(name: &str) -> Option<Stroke> {
     }
     if let Some(rest) = lower.strip_prefix("num") {
         return match rest {
-            "0" => scan(0x52),
-            "1" => scan(0x4f),
-            "2" => scan(0x50),
-            "3" => scan(0x51),
-            "4" => scan(0x4b),
-            "5" => scan(0x4c),
-            "6" => scan(0x4d),
-            "7" => scan(0x47),
-            "8" => scan(0x48),
-            "9" => scan(0x49),
+            "0" => Some(X(Named::Num0)),
+            "1" => Some(X(Named::Num1)),
+            "2" => Some(X(Named::Num2)),
+            "3" => Some(X(Named::Num3)),
+            "4" => Some(X(Named::Num4)),
+            "5" => Some(X(Named::Num5)),
+            "6" => Some(X(Named::Num6)),
+            "7" => Some(X(Named::Num7)),
+            "8" => Some(X(Named::Num8)),
+            "9" => Some(X(Named::Num9)),
             "add" | "plus" | "+" => scan(0x4e),
             "sub" | "minus" | "-" => scan(0x4a),
             "mul" | "*" => scan(0x37),
-            "dot" | "decimal" | "." => scan(0x53),
+            "dot" | "decimal" | "." => Some(X(Named::NumDecimal)),
             "lock" => scan(0x45),
             _ => None,
         };
@@ -211,18 +223,18 @@ fn stroke(name: &str) -> Option<Stroke> {
         "space" => scan(0x39),
         "capslock" => scan(0x3a),
         "scrolllock" => scan(0x46),
-        "up" => Some(X(Extended::Up)),
-        "down" => Some(X(Extended::Down)),
-        "left" => Some(X(Extended::Left)),
-        "right" => Some(X(Extended::Right)),
-        "insert" | "ins" => Some(X(Extended::Insert)),
-        "delete" | "del" => Some(X(Extended::Delete)),
-        "home" => Some(X(Extended::Home)),
-        "end" => Some(X(Extended::End)),
-        "pageup" | "pgup" => Some(X(Extended::PageUp)),
-        "pagedown" | "pgdn" => Some(X(Extended::PageDown)),
-        "rctrl" => Some(X(Extended::RightCtrl)),
-        "ralt" => Some(X(Extended::RightAlt)),
+        "up" => Some(X(Named::Up)),
+        "down" => Some(X(Named::Down)),
+        "left" => Some(X(Named::Left)),
+        "right" => Some(X(Named::Right)),
+        "insert" | "ins" => Some(X(Named::Insert)),
+        "delete" | "del" => Some(X(Named::Delete)),
+        "home" => Some(X(Named::Home)),
+        "end" => Some(X(Named::End)),
+        "pageup" | "pgup" => Some(X(Named::PageUp)),
+        "pagedown" | "pgdn" => Some(X(Named::PageDown)),
+        "rctrl" => Some(X(Named::RightCtrl)),
+        "ralt" => Some(X(Named::RightAlt)),
         _ => None,
     }
 }
@@ -238,20 +250,31 @@ pub fn send(shortcut: &Shortcut) -> Result<(), String> {
     let mut stroke = |stroke: Stroke, direction: Direction| -> Result<(), String> {
         match stroke {
             Stroke::Scan(code) => enigo.raw(code, direction),
-            Stroke::Extended(key) => enigo.key(
+            Stroke::Named(key) => enigo.key(
                 match key {
-                    Extended::Up => Key::UpArrow,
-                    Extended::Down => Key::DownArrow,
-                    Extended::Left => Key::LeftArrow,
-                    Extended::Right => Key::RightArrow,
-                    Extended::Insert => Key::Insert,
-                    Extended::Delete => Key::Delete,
-                    Extended::Home => Key::Home,
-                    Extended::End => Key::End,
-                    Extended::PageUp => Key::PageUp,
-                    Extended::PageDown => Key::PageDown,
-                    Extended::RightCtrl => Key::RControl,
-                    Extended::RightAlt => Key::RMenu,
+                    Named::Up => Key::UpArrow,
+                    Named::Down => Key::DownArrow,
+                    Named::Left => Key::LeftArrow,
+                    Named::Right => Key::RightArrow,
+                    Named::Insert => Key::Insert,
+                    Named::Delete => Key::Delete,
+                    Named::Home => Key::Home,
+                    Named::End => Key::End,
+                    Named::PageUp => Key::PageUp,
+                    Named::PageDown => Key::PageDown,
+                    Named::RightCtrl => Key::RControl,
+                    Named::RightAlt => Key::RMenu,
+                    Named::Num0 => Key::Numpad0,
+                    Named::Num1 => Key::Numpad1,
+                    Named::Num2 => Key::Numpad2,
+                    Named::Num3 => Key::Numpad3,
+                    Named::Num4 => Key::Numpad4,
+                    Named::Num5 => Key::Numpad5,
+                    Named::Num6 => Key::Numpad6,
+                    Named::Num7 => Key::Numpad7,
+                    Named::Num8 => Key::Numpad8,
+                    Named::Num9 => Key::Numpad9,
+                    Named::NumDecimal => Key::Decimal,
                 },
                 direction,
             ),
@@ -297,10 +320,9 @@ mod tests {
             ("0", Stroke::Scan(0x0b)),
             ("F11", Stroke::Scan(0x57)),
             ("F13", Stroke::Scan(0x64)),
-            ("Num7", Stroke::Scan(0x47)),
             ("space", Stroke::Scan(0x39)),
-            ("Up", Stroke::Extended(Extended::Up)),
-            ("PgDn", Stroke::Extended(Extended::PageDown)),
+            ("Up", Stroke::Named(Named::Up)),
+            ("PgDn", Stroke::Named(Named::PageDown)),
         ] {
             assert_eq!(Shortcut::parse(text).expect(text).key, key, "{text}");
         }
@@ -309,6 +331,34 @@ mod tests {
                 .expect("spaces are fine")
                 .modifiers,
             [Stroke::Scan(0x38)]
+        );
+    }
+
+    #[test]
+    fn numpad_keys_that_double_as_navigation_are_sent_by_name() {
+        for (text, key) in [
+            ("Num0", Named::Num0),
+            ("Num1", Named::Num1),
+            ("Num2", Named::Num2),
+            ("Num3", Named::Num3),
+            ("Num4", Named::Num4),
+            ("Num5", Named::Num5),
+            ("Num6", Named::Num6),
+            ("Num7", Named::Num7),
+            ("Num8", Named::Num8),
+            ("Num9", Named::Num9),
+            ("Num.", Named::NumDecimal),
+            ("numdecimal", Named::NumDecimal),
+        ] {
+            assert_eq!(
+                Shortcut::parse(text).expect(text).key,
+                Stroke::Named(key),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Shortcut::parse("NumAdd").expect("parses").key,
+            Stroke::Scan(0x4e)
         );
     }
 

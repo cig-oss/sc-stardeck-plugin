@@ -42,6 +42,7 @@ The full license and notice texts are in
 | `clap_lex` | 1.1.0 | MIT OR Apache-2.0 |
 | `color_quant` | 1.1.0 | MIT |
 | `colorchoice` | 1.0.5 | MIT OR Apache-2.0 |
+| `core_maths` | 0.1.1 | MIT |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
 | `crc32fast` | 1.5.0 | MIT OR Apache-2.0 |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
@@ -87,6 +88,7 @@ The full license and notice texts are in
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 |
 | `kurbo` | 0.13.1 | Apache-2.0 OR MIT |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 |
+| `libm` | 0.2.16 | MIT |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 |
 | `log` | 0.4.33 | MIT OR Apache-2.0 |
 | `matchit` | 0.8.4 | MIT AND BSD-3-Clause |

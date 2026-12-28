@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context as _, Result};
 use zip::write::{SimpleFileOptions, ZipWriter};
 
-use crate::manifest::{PLUGIN_NAME, PLUGIN_UUID};
+use crate::manifest::{version_with_build, PLUGIN_NAME, PLUGIN_UUID};
 
 // 2026-01-01T00:00:00Z; seconds from here fit a 32-bit version component for decades.
 const EPOCH: Duration = Duration::from_secs(1_767_225_600);
@@ -37,7 +37,7 @@ pub fn run(out: Option<PathBuf>, skip_build: bool, build_only: bool) -> Result<(
         bail!("the bundle has no {BINARY}; run without --skip-build");
     }
 
-    let version = format!("{}.{}", env!("CARGO_PKG_VERSION"), build_number()?);
+    let version = version_with_build(build_number()?);
     let out = out.unwrap_or_else(|| {
         crate::root()
             .join("dist")
@@ -169,6 +169,18 @@ mod tests {
         let number = build_number().expect("a sane clock");
         assert!(number > 0, "the epoch is in the past");
         assert!(number < u64::from(i32::MAX as u32), "{number}");
+    }
+
+    #[test]
+    fn the_plugin_version_is_four_numbers_even_for_a_prerelease() {
+        let version = version_with_build(42);
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(parts.len(), 4, "{version}");
+        assert!(
+            parts.iter().all(|part| part.parse::<u32>().is_ok()),
+            "{version}"
+        );
+        assert!(version.ends_with(".42"), "{version}");
     }
 
     #[test]

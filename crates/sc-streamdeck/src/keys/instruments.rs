@@ -314,6 +314,8 @@ fn segment(
 pub struct Marks {
     pub veil: Option<crate::render::stale::Veil>,
     pub dead: bool,
+    /// Leaves room for the INOP band, which the caller lays on afterwards.
+    pub inop: bool,
 }
 
 impl Marks {
@@ -322,6 +324,7 @@ impl Marks {
         Self {
             veil: ctx.veil(),
             dead: ctx.dead && ctx.live,
+            inop: false,
         }
     }
 
@@ -339,6 +342,12 @@ impl Marks {
     #[must_use]
     pub fn veiled(self) -> bool {
         self.veil.is_some()
+    }
+
+    /// Whether a band takes the bottom of the picture.
+    #[must_use]
+    pub fn banded(self) -> bool {
+        self.veiled() || self.inop
     }
 
     #[must_use]

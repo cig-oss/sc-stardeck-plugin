@@ -273,7 +273,7 @@ fn switch_to_profile_targets_a_device_and_may_omit_the_page() {
         context: "com.cloudimperiumgames.stardeck".to_owned(),
         device: "3d9ce4375d551ebd0630ab716161f1f2".to_owned(),
         payload: SwitchToProfilePayload {
-            profile: "SC Pilot (SD+)".to_owned(),
+            profile: Some("SC Pilot (SD+)".to_owned()),
             page: None,
         },
     };
@@ -291,7 +291,7 @@ fn switch_to_profile_targets_a_device_and_may_omit_the_page() {
         context: "com.cloudimperiumgames.stardeck".to_owned(),
         device: "3d9ce4375d551ebd0630ab716161f1f2".to_owned(),
         payload: SwitchToProfilePayload {
-            profile: "SC Pilot (SD+)".to_owned(),
+            profile: Some("SC Pilot (SD+)".to_owned()),
             page: Some(1),
         },
     };
@@ -302,6 +302,27 @@ fn switch_to_profile_targets_a_device_and_may_omit_the_page() {
             "context": "com.cloudimperiumgames.stardeck",
             "device": "3d9ce4375d551ebd0630ab716161f1f2",
             "payload": { "profile": "SC Pilot (SD+)", "page": 1 }
+        })
+    );
+}
+
+#[test]
+fn switch_to_the_previous_profile_names_no_profile() {
+    let release = Outbound::SwitchToProfile {
+        context: "com.cloudimperiumgames.stardeck".to_owned(),
+        device: "3d9ce4375d551ebd0630ab716161f1f2".to_owned(),
+        payload: SwitchToProfilePayload {
+            profile: None,
+            page: None,
+        },
+    };
+    assert_eq!(
+        wire(&release),
+        json!({
+            "event": "switchToProfile",
+            "context": "com.cloudimperiumgames.stardeck",
+            "device": "3d9ce4375d551ebd0630ab716161f1f2",
+            "payload": {}
         })
     );
 }

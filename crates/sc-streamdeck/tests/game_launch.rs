@@ -8,6 +8,7 @@ use common::{
     game_faces, is_switch_to_profile, log_line, profile_of, shows_game_face, FakeApp, GameFace,
     Setup, DEVICE_A, DEVICE_B, DEVICE_TYPE_PLUS, PLUGIN_UUID, STATUS,
 };
+use sc_streamdeck::keys::PAGE_NAV;
 use sc_streamdeck::profiles::{manifest_name, page_target};
 use sc_telemetry_mock::{sample_frames, MockServer};
 use sd_protocol::DeviceType;
@@ -180,7 +181,7 @@ async fn the_game_key_says_starting_until_the_game_answers() {
 }
 
 #[tokio::test]
-async fn exit_changes_nothing_on_the_deck() {
+async fn exit_leaves_a_deck_that_shows_another_profile() {
     let game = live_game().await;
     let mut app = FakeApp::start_with_devices(&[(DEVICE_A, DEVICE_TYPE_PLUS)]).await;
     let mut global = settings(&game.addr().to_string());
@@ -204,6 +205,77 @@ async fn exit_changes_nothing_on_the_deck() {
         }),
         "{seen:?}"
     );
+
+    app.shutdown().await;
+}
+
+fn releases(commands: &[Value]) -> Vec<&Value> {
+    commands
+        .iter()
+        .filter(|command| command["event"] == "switchToProfile")
+        .collect()
+}
+
+fn release_of(device: &str) -> Value {
+    json!({
+        "event": "switchToProfile",
+        "context": PLUGIN_UUID,
+        "device": device,
+        "payload": {},
+    })
+}
+
+#[tokio::test]
+async fn exit_gives_back_only_the_decks_the_plugin_switched() {
+    let mut app =
+        FakeApp::start_with_devices(&[(DEVICE_A, DEVICE_TYPE_PLUS), (DEVICE_B, DEVICE_TYPE_PLUS)])
+            .await;
+    let mut global = settings("127.0.0.1:1");
+    global["installed_decks"] = json!([DEVICE_A]);
+    app.send_global_settings_json(global).await;
+    app.application_did_launch("StarCitizen.exe").await;
+    let launched = app.collect_for(Duration::from_millis(800)).await;
+    assert_eq!(switches(&launched), vec![plus_on(DEVICE_A, "On Foot")]);
+    app.will_appear(STATUS, KEY, placed_on_flight()).await;
+    app.collect_quietly().await;
+
+    app.application_did_terminate("notepad.exe").await;
+    let other = app.collect_quietly().await;
+    assert!(releases(&other).is_empty(), "{other:?}");
+
+    app.application_did_terminate("StarCitizen.exe").await;
+    let seen = app.collect_quietly().await;
+    assert_eq!(releases(&seen), vec![&release_of(DEVICE_A)]);
+
+    app.application_did_terminate("StarCitizen.exe").await;
+    let again = app.collect_quietly().await;
+    assert!(releases(&again).is_empty(), "{again:?}");
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn exit_gives_back_a_deck_when_the_launch_was_never_seen() {
+    let game = live_game().await;
+    let mut app = FakeApp::start_with_devices(&[(DEVICE_A, DEVICE_TYPE_PLUS)]).await;
+    app.send_global_settings_json(settings(&game.addr().to_string()))
+        .await;
+    app.will_appear(STATUS, KEY, placed_on_flight()).await;
+    let page_key = json!({
+        "sd_profile": placed_on_flight()["sd_profile"],
+        "sd_page": placed_on_flight()["sd_page"],
+        "nav_page": 2,
+    });
+    app.will_appear(PAGE_NAV, INSPECTOR, page_key.clone()).await;
+    app.key_down(PAGE_NAV, INSPECTOR, page_key.clone()).await;
+    app.key_up(PAGE_NAV, INSPECTOR, page_key).await;
+    app.wait_for(|command| is_switch_to_profile(command, DEVICE_A))
+        .await;
+    app.collect_quietly().await;
+
+    app.application_did_terminate("StarCitizen.exe").await;
+    let seen = app.collect_quietly().await;
+    assert_eq!(releases(&seen), vec![&release_of(DEVICE_A)]);
 
     app.shutdown().await;
 }

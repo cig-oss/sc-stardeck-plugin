@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as PluginMessage;
 
-use profile::{deck_of, dial_grid, Action, Profile};
+use profile::{deck_of, dial_grid, named_grid, Action, Profile};
 
 const PLUGIN_DIR_ENV: &str = "SC_STREAMDECK_PLUGIN_DIR";
 const BUNDLE_NAME: &str = "com.cloudimperiumgames.stardeck.sdPlugin";
@@ -179,6 +179,8 @@ impl App {
         let model = &self.profiles[self.view.profile].model;
         let (columns, rows, dials, device_type) =
             deck_of(model).unwrap_or_else(|| self.measured(model));
+        let (columns, rows) =
+            named_grid(&self.profiles[self.view.profile].name).unwrap_or((columns, rows));
         let id = format!(
             "{:032x}",
             model
@@ -310,6 +312,7 @@ impl App {
     fn show(&mut self, view: View) {
         let old_device = self.device.clone();
         self.disappear();
+        let (_, _, old_columns, old_rows, ..) = self.device_of();
         self.view = view;
         let (id, model, columns, rows, ..) = self.device_of();
         if old_device.as_ref().map(|(id, _)| id) != Some(&id) {
@@ -318,6 +321,10 @@ impl App {
             }
             self.send_plugin(&self.device_did_connect(&id, &model, columns, rows));
             self.device = Some((id, model));
+        } else if (old_columns, old_rows) != (columns, rows) {
+            let mut change = self.device_did_connect(&id, &model, columns, rows);
+            change["event"] = json!("deviceDidChange");
+            self.send_plugin(&change);
         }
         self.appear();
         self.broadcast(&self.snapshot());

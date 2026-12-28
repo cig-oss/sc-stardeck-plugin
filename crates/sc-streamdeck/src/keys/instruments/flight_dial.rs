@@ -647,6 +647,31 @@ pub fn render(
     acceleration: Option<f32>,
     already_showing: impl FnOnce(&str) -> bool,
 ) -> Option<KeyUpdate> {
+    let marks = Marks::of(ctx);
+    render_marked(
+        context,
+        key,
+        ctx,
+        dial,
+        watch,
+        acceleration,
+        marks,
+        already_showing,
+    )
+}
+
+/// [`render`] with the caller's marks.
+#[allow(clippy::too_many_arguments)] // the dial's inputs and its marks
+pub fn render_marked(
+    context: &str,
+    key: &KeyInstance,
+    ctx: &RenderContext<'_>,
+    dial: FlightDial,
+    watch: &Watch,
+    acceleration: Option<f32>,
+    marks: Marks,
+    already_showing: impl FnOnce(&str) -> bool,
+) -> Option<KeyUpdate> {
     let look = Look::from_settings(&key.settings);
     let style = FlightDialStyle::from_settings(&key.settings);
     let readings = ctx.frame.and_then(Readings::of);
@@ -663,8 +688,7 @@ pub fn render(
         tick: ctx.tick,
     };
     let live = ctx.frame.is_some();
-    let marks = Marks::of(ctx);
-    let document = segment(&look, live, marks.veiled(), |svg, ink| {
+    let document = segment(&look, live, marks.banded(), |svg, ink| {
         page.draw(svg, ink, readings, &tabs(sense.has_g));
     });
     let digest = format!(

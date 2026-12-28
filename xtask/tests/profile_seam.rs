@@ -173,9 +173,19 @@ fn the_manifest_declares_exactly_what_the_registry_says() {
         );
 
         assert_eq!(
-            entry.get("AutoInstall"),
-            None,
-            "`{}` must leave AutoInstall at its default, true, so a fresh install imports it",
+            entry.get("AutoInstall").and_then(Value::as_bool),
+            (!declaration.auto_install).then_some(false),
+            "`{}`: a fresh install imports each device type's first profile and no other",
+            declaration.name
+        );
+    }
+
+    let mut types = BTreeSet::new();
+    for declaration in &declarations {
+        assert_eq!(
+            declaration.auto_install,
+            types.insert(declaration.device_type),
+            "{}",
             declaration.name
         );
     }

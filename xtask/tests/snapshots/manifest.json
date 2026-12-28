@@ -1,6 +1,6 @@
 {
   "Name": "StarDeck",
-  "Version": "1.0.1.0",
+  "Version": "1.1.0.0",
   "Author": "Cloud Imperium Games",
   "UUID": "com.cloudimperiumgames.stardeck",
   "Description": "Ship telemetry and action triggers for Star Citizen. Requires the in-game telemetry service to be enabled.",
@@ -617,6 +617,48 @@
       "DeviceType": 3,
       "Readonly": false,
       "DontAutoSwitchWhenInstalled": true
+    },
+    {
+      "Name": "profiles/StarDeck Mobile 8x4",
+      "DeviceType": 3,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": true,
+      "AutoInstall": false
+    },
+    {
+      "Name": "profiles/StarDeck Mobile 3x4",
+      "DeviceType": 3,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": true,
+      "AutoInstall": false
+    },
+    {
+      "Name": "profiles/StarDeck Mobile 3x2",
+      "DeviceType": 3,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": true,
+      "AutoInstall": false
+    },
+    {
+      "Name": "profiles/StarDeck Virtual 8x4",
+      "DeviceType": 11,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": true,
+      "AutoInstall": false
+    },
+    {
+      "Name": "profiles/StarDeck Virtual 5x3",
+      "DeviceType": 11,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": true,
+      "AutoInstall": false
+    },
+    {
+      "Name": "profiles/StarDeck Virtual 3x2",
+      "DeviceType": 11,
+      "Readonly": false,
+      "DontAutoSwitchWhenInstalled": true,
+      "AutoInstall": false
     }
   ],
   "ApplicationsToMonitor": {

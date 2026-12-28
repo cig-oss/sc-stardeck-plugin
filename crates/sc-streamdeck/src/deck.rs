@@ -1,6 +1,6 @@
 //! The deck task: the websocket to the Stream Deck app, the key registry, and event dispatch.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -31,7 +31,12 @@ use crate::keys::{trigger, trigger::TriggerDispatcher, ActionKind, KeyInstance};
 use crate::log::Logger;
 use crate::outbound::Outbox;
 use crate::press::{PressAction, PressSettings};
-use crate::profiles::{Decision, InstallQueue, PlacedPage, ProfileSupervisor};
+use crate::profile_page_tracker::{identify, Asked, End, ProfilePageTracker};
+use crate::profiles::{
+    placed_page, Decision, InstallQueue, Outcome, PlacedPage, ProfileSupervisor, Switch, SD_PAGE,
+    SD_PROFILE,
+};
+use crate::remote;
 use crate::render::trigger_face::PressEffect;
 use crate::settings::{self, GlobalSettings};
 use crate::tick::RenderTick;
@@ -106,6 +111,25 @@ pub fn spawn_writer(
 const LAUNCH_WINDOW: Duration = Duration::from_secs(180);
 const PASSPHRASE_POLL: Duration = Duration::from_secs(2);
 const BLIND_POLL_GAP: Duration = Duration::from_secs(10);
+/// How long the keys of a page have to arrive after the player turns a tracked deck.
+const TURN_SETTLE: Duration = Duration::from_millis(300);
+
+struct Followed {
+    tracker: ProfilePageTracker,
+    /// When the player turned the deck away from the page it opened.
+    turned: Option<tokio::time::Instant>,
+}
+
+fn with_page(settings: &Settings, placed: &PlacedPage) -> Option<Settings> {
+    let mut map = match settings {
+        Settings::Null => serde_json::Map::new(),
+        Settings::Object(map) => map.clone(), // clone: the caller keeps its copy to compare
+        _ => return None,
+    };
+    map.insert(SD_PAGE.to_owned(), json!(placed.page));
+    map.insert(SD_PROFILE.to_owned(), json!(placed.profile));
+    Some(Settings::Object(map))
+}
 
 enum Lookup {
     Unchanged,
@@ -174,6 +198,10 @@ pub struct Plugin {
     // The app replaces the whole object on a write, so writes start from what it sent.
     raw_globals: serde_json::Map<String, serde_json::Value>,
     placements: HashMap<String, (String, PlacedPage)>,
+    page_trackers: HashMap<String, Followed>,
+    device_names: HashMap<String, String>,
+    // Keys inside a multi-action, which page trackers leave out.
+    nested: HashSet<String>,
     game_passphrase: Option<Found>,
     last_miss: Option<Miss>,
     passphrase_poll: Option<tokio::time::Instant>,
@@ -181,6 +209,8 @@ pub struct Plugin {
     lookup_rx: UnboundedReceiver<Lookup>,
     lookup_running: bool,
     lookup_queued: bool,
+    // The typed passphrase was for the remote game just left; the link moves once the lookup ends.
+    retarget_after_lookup: bool,
     watched: Option<(PathBuf, SystemTime)>,
     last_blind_lookup: Option<tokio::time::Instant>,
     pending_launch: bool,
@@ -195,10 +225,13 @@ impl Plugin {
         let game = GameSupervisor::new(settings.addr());
 
         let mut profiles = ProfileSupervisor::new();
+        let mut device_names = HashMap::new();
         if let Ok(info) = args.parse_info() {
             for device in &info.devices {
                 if let Some(id) = device.id.as_deref() {
-                    let _ = profiles.attach(id, device.device_type);
+                    let _ = profiles.attach(id, device.into());
+                    // clone: the parsed info goes away
+                    device_names.insert(id.to_owned(), device.name.clone());
                 }
             }
         }
@@ -235,6 +268,9 @@ impl Plugin {
             launch_unknown_logged: BTreeSet::new(),
             raw_globals: serde_json::Map::new(),
             placements: HashMap::new(),
+            page_trackers: HashMap::new(),
+            device_names,
+            nested: HashSet::new(),
             game_passphrase: None,
             last_miss: None,
             passphrase_poll: None,
@@ -242,6 +278,7 @@ impl Plugin {
             lookup_rx,
             lookup_running: false,
             lookup_queued: false,
+            retarget_after_lookup: false,
             watched: None,
             last_blind_lookup: None,
             pending_launch: false,
@@ -398,11 +435,15 @@ impl Plugin {
         let change = self.watch.observe(frame.as_ref(), flags, now);
         drop(frame);
         self.on_launch_tick(now);
+        self.settle_page_trackers(now);
+        for switch in self.profiles.refits(now) {
+            self.send_switch(&switch, Asked::Plugin);
+        }
         let decision = self.profiles.observe(&self.watch.context(), now);
         self.tick.set_pages(self.profiles.page_views());
 
         if let Some(switch) = self.install.tick(now) {
-            self.send_switch(&switch);
+            self.send_switch(&switch, Asked::Plugin);
         }
 
         self.on_context_change(change);
@@ -437,7 +478,7 @@ impl Plugin {
         }
     }
 
-    fn on_decision(&self, decision: Decision) {
+    fn on_decision(&mut self, decision: Decision) {
         for warning in decision.warnings {
             self.deck.logger().warn(warning);
         }
@@ -454,11 +495,30 @@ impl Plugin {
             ));
         }
         for switch in &decision.switches {
-            self.send_switch(switch);
+            self.send_switch(switch, Asked::Plugin);
         }
     }
 
-    fn send_switch(&self, switch: &crate::profiles::Switch) {
+    fn send_switch(&mut self, switch: &Switch, asked: Asked) {
+        self.profiles.note_sent(&switch.device);
+        let interrupted = self.page_trackers.remove(&switch.device);
+        let from_elsewhere = !self.profiles.shows_stardeck(&switch.device);
+        let tracker = ProfilePageTracker::new(
+            switch.page,
+            asked,
+            self.tracked_keys(&switch.device)
+                .map(|(context, _)| context.to_owned()),
+            interrupted.map(|followed| followed.tracker),
+            from_elsewhere,
+            tokio::time::Instant::now(),
+        );
+        self.page_trackers.insert(
+            switch.device.clone(), // clone: the tracker outlives the switch
+            Followed {
+                tracker,
+                turned: None,
+            },
+        );
         self.deck.logger().debug(|| {
             format!(
                 "switching deck {} to profile `{}`, page {}",
@@ -469,9 +529,168 @@ impl Plugin {
             context: self.args.plugin_uuid.clone(),
             device: switch.device.clone(),
             payload: SwitchToProfilePayload {
-                profile: crate::profiles::manifest_name(switch.profile),
+                profile: Some(crate::profiles::manifest_name(switch.profile)),
                 page: Some(u32::from(switch.page)),
             },
+        });
+    }
+
+    fn tracked_keys<'a>(
+        &'a self,
+        device: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a KeyInstance)> {
+        self.keys
+            .iter()
+            .filter(move |(context, key)| key.device == device && !self.nested.contains(*context))
+            .map(|(context, key)| (context.as_str(), key))
+    }
+
+    fn identified_page(&self, device: &str, requested: u8) -> Option<u8> {
+        let profile = self.profiles.profile_name(device)?;
+        identify(
+            Some(requested),
+            self.tracked_keys(device)
+                .filter_map(|(_, key)| placed_page(&key.settings))
+                .filter(|placed| placed.profile == profile)
+                .map(|placed| placed.page),
+        )
+    }
+
+    fn settle_page_trackers(&mut self, now: tokio::time::Instant) {
+        let mut ended = Vec::new();
+        self.page_trackers.retain(|device, followed| {
+            let end = match followed.turned {
+                Some(at) if now.saturating_duration_since(at) < TURN_SETTLE => return true,
+                Some(_) => None,
+                None => match followed.tracker.end(now) {
+                    None => return true,
+                    end => end,
+                },
+            };
+            let ProfilePageTracker { page, asked, .. } = &followed.tracker;
+            ended.push((device.clone(), *page, asked.clone(), end)); // clone: the entry goes away
+            false
+        });
+        for (device, page, asked, end) in ended {
+            let shows = self.identified_page(&device, page);
+            let outcome = match end {
+                None => Outcome::Turned(shows),
+                Some(End::Unclear) => Outcome::Unclear(shows),
+                Some(End::Doubtful(_)) if shows.is_some_and(|shows| shows != page) => {
+                    Outcome::Unclear(shows)
+                }
+                Some(End::Opened(contexts) | End::Doubtful(contexts)) => {
+                    self.learn_page(&device, page, &contexts, now);
+                    Outcome::Opened
+                }
+                Some(End::Reloaded) if shows == Some(page) => Outcome::Opened,
+                Some(End::Reloaded) => {
+                    self.on_refusal(&device, page, &asked);
+                    Outcome::Refused {
+                        pressed: matches!(asked, Asked::Key(_)),
+                    }
+                }
+            };
+            if self
+                .profiles
+                .page_tracking_ended(&device, page, outcome, now)
+            {
+                self.tick.set_pages(self.profiles.page_views());
+            }
+        }
+        let released = self.profiles.take_released_late();
+        self.send_back(released);
+    }
+
+    fn on_refusal(&mut self, device: &str, page: u8, asked: &Asked) {
+        let number = u16::from(page) + 1;
+        match asked {
+            Asked::Key(context) => {
+                self.deck.logger().info(format!(
+                    "deck {device} has no page {number}; its page key shows INOP"
+                ));
+                self.tick.note_inop(context);
+            }
+            Asked::Plugin => self
+                .deck
+                .logger()
+                .debug(|| format!("deck {device} has no page {number}")),
+        }
+    }
+
+    fn learn_page(
+        &mut self,
+        device: &str,
+        page: u8,
+        contexts: &[String],
+        now: tokio::time::Instant,
+    ) {
+        let Some(profile) = self.profiles.profile_name(device) else {
+            return;
+        };
+        let placed = PlacedPage {
+            profile: profile.to_owned(),
+            page,
+        };
+        for context in contexts {
+            let Some(key) = self.keys.get_mut(context) else {
+                continue;
+            };
+            if placed_page(&key.settings).as_ref() == Some(&placed) {
+                continue;
+            }
+            let Some(settings) = with_page(&key.settings, &placed) else {
+                continue;
+            };
+            key.settings = settings.clone(); // clone: one copy in memory, one for the app
+            self.deck.send(Outbound::SetSettings {
+                context: context.clone(), // clone: the message owns its context
+                payload: settings,
+            });
+            // clone: each key keeps its own placement
+            self.place(context, device, Some(placed.clone()), now);
+        }
+    }
+
+    fn place(
+        &mut self,
+        context: &str,
+        device: &str,
+        placed: Option<PlacedPage>,
+        now: tokio::time::Instant,
+    ) -> bool {
+        if let Some((old_device, old)) = self.placements.remove(context) {
+            self.profiles.note_gone(&old_device, &old);
+        }
+        let Some(placed) = placed else {
+            return false;
+        };
+        let note = self.profiles.note_page(device, &placed, now);
+        if self.profiles.take_installed_change() && self.settings_received {
+            self.write_installed();
+        }
+        self.placements
+            .insert(context.to_owned(), (device.to_owned(), placed));
+        note.page_changed
+    }
+
+    fn on_key_settings(&mut self, context: &str, settings: Settings) {
+        let Some(key) = self.keys.get_mut(context) else {
+            return;
+        };
+        let restored = self
+            .placements
+            .get(context)
+            .filter(|(_, placed)| placed_page(&settings).as_ref() != Some(placed))
+            .and_then(|(_, placed)| with_page(&settings, placed));
+        let Some(restored) = restored else {
+            key.settings = settings;
+            return;
+        };
+        key.settings = restored.clone(); // clone: one copy in memory, one for the app
+        self.deck.send(Outbound::SetSettings {
+            context: context.to_owned(),
+            payload: restored,
         });
     }
 
@@ -495,7 +714,7 @@ impl Plugin {
             switches.len()
         ));
         if let Some(switch) = self.install.start(switches, tokio::time::Instant::now()) {
-            self.send_switch(&switch);
+            self.send_switch(&switch, Asked::Plugin);
         }
     }
 
@@ -571,6 +790,11 @@ impl Plugin {
                             .as_ref()
                             .map(|at| (at.column, at.row))
                     });
+                if appear.payload.is_in_multi_action {
+                    self.nested.insert(appear.context.clone()); // clone: the event is still read
+                } else {
+                    self.nested.remove(&appear.context);
+                }
                 self.on_will_appear(
                     &appear.action,
                     &appear.context,
@@ -585,9 +809,7 @@ impl Plugin {
                 self.on_will_disappear(&disappear.context);
             }
             Inbound::DidReceiveSettings(update) => {
-                if let Some(key) = self.keys.get_mut(&update.context) {
-                    key.settings = update.payload.settings;
-                }
+                self.on_key_settings(&update.context, update.payload.settings);
             }
             Inbound::DidReceiveGlobalSettings(global) => {
                 self.on_global_settings(&global.payload.settings);
@@ -615,8 +837,8 @@ impl Plugin {
                     self.on_encoder(&context, gesture, tap);
                 }
             }
-            Inbound::DeviceDidConnect(event) => {
-                self.on_device_connect(&event.device, &event.device_info);
+            Inbound::DeviceDidConnect(event) | Inbound::DeviceDidChange(event) => {
+                self.on_device_info(&event.device, &event.device_info);
             }
             Inbound::DeviceDidDisconnect(event) => {
                 self.on_device_disconnect(&event.device);
@@ -771,6 +993,10 @@ impl Plugin {
         }
     }
 
+    fn shortcut_blocked(&self, press: &PressAction) -> bool {
+        self.settings.is_remote() && matches!(press, PressAction::Keys(_))
+    }
+
     /// A push or turn that fires; only a push shows the app's check mark.
     fn on_dial_action(
         &mut self,
@@ -784,6 +1010,15 @@ impl Plugin {
         if self.demo.is_some() {
             if app_check {
                 self.deck.show_ok(context);
+            }
+            return;
+        }
+        if self.shortcut_blocked(&press) {
+            self.deck.logger().debug(|| {
+                format!("shortcut on {context} blocked: the game is on another computer")
+            });
+            if pushed {
+                self.deck.show_alert(context);
             }
             return;
         }
@@ -804,32 +1039,70 @@ impl Plugin {
         self.on_press_action(context, press, app_check, charge);
     }
 
-    fn on_device_connect(&mut self, device: &str, info: &DeviceInfo) {
-        if !self.profiles.attach(device, info.device_type) {
+    fn on_device_info(&mut self, device: &str, info: &DeviceInfo) {
+        // clone: the event goes away
+        self.device_names
+            .insert(device.to_owned(), info.name.clone());
+        let change = if self.profiles.attach(device, info.into()) {
+            "attached"
+        } else if self
+            .profiles
+            .resize(device, info.into(), tokio::time::Instant::now())
+        {
+            self.abandon_page_tracker(device);
+            self.recount_placements(device);
+            "resized"
+        } else {
             return;
-        }
-        let known = self.profiles.can_switch(info.device_type);
+        };
         self.deck.logger().info(format!(
-            "{} attached as {device} ({}x{} keys, {}){}",
+            "{} {change} as {device} ({}x{} keys, {}), {}",
             info.name,
             info.size.columns,
             info.size.rows,
             info.device_type,
-            if known {
-                ""
-            } else {
-                ", which this build ships no profiles for"
-            }
+            self.profiles.profile_name(device).map_or_else(
+                || "which this build ships no profiles for".to_owned(),
+                |profile| format!("using `{profile}`")
+            )
         ));
+        self.push_to_inspectors();
+    }
+
+    fn abandon_page_tracker(&mut self, device: &str) {
+        if let Some(followed) = self.page_trackers.remove(device) {
+            self.profiles.page_tracking_ended(
+                device,
+                followed.tracker.page,
+                Outcome::Unclear(None),
+                tokio::time::Instant::now(),
+            );
+        }
+    }
+
+    fn recount_placements(&mut self, device: &str) {
+        let now = tokio::time::Instant::now();
+        for (placed_on, placed) in self.placements.values() {
+            if placed_on == device {
+                self.profiles.note_page(device, placed, now);
+            }
+        }
+        self.tick.set_pages(self.profiles.page_views());
+        if self.profiles.take_installed_change() && self.settings_received {
+            self.write_installed();
+        }
     }
 
     fn on_device_disconnect(&mut self, device: &str) {
         self.placements
             .retain(|_, (placed_on, _)| placed_on != device);
+        self.page_trackers.remove(device);
+        self.device_names.remove(device);
         if self.profiles.detach(device) {
             self.deck
                 .logger()
                 .info(format!("deck {device} was detached"));
+            self.push_to_inspectors();
         }
     }
 
@@ -841,9 +1114,9 @@ impl Plugin {
         settings: Settings,
     ) {
         if let Some(switch) = self.install.appeared(device, tokio::time::Instant::now()) {
-            self.send_switch(&switch);
+            self.send_switch(&switch, Asked::Plugin);
         }
-        let placed = crate::profiles::placed_page(&settings);
+        let placed = placed_page(&settings);
         let key = KeyInstance::new(action_uuid, device, settings);
         if !key.kind.is_implemented() {
             self.deck.logger().warn(format!(
@@ -869,21 +1142,15 @@ impl Plugin {
             self.deck.clear_title(context);
         }
 
-        if let Some((old_device, old)) = self.placements.remove(context) {
-            self.profiles.note_gone(&old_device, &old);
+        if self.place(context, device, placed, tokio::time::Instant::now()) {
+            self.tick.set_pages(self.profiles.page_views());
         }
-        if let Some(placed) = placed {
-            let note = self
-                .profiles
-                .note_page(device, &placed, tokio::time::Instant::now());
-            if note.page_changed {
-                self.tick.set_pages(self.profiles.page_views());
+        if !self.nested.contains(context) {
+            if let Some(followed) = self.page_trackers.get_mut(device) {
+                followed
+                    .tracker
+                    .appeared(context, tokio::time::Instant::now());
             }
-            if self.profiles.take_installed_change() && self.settings_received {
-                self.write_installed();
-            }
-            self.placements
-                .insert(context.to_owned(), (device.to_owned(), placed));
         }
     }
 
@@ -945,7 +1212,14 @@ impl Plugin {
         if let Some((device, placed)) = self.placements.remove(context) {
             self.profiles.note_gone(&device, &placed);
         }
+        let nested = self.nested.remove(context);
         if let Some(key) = self.keys.remove(context) {
+            if let Some(followed) = self.page_trackers.get_mut(&key.device).filter(|_| !nested) {
+                let now = tokio::time::Instant::now();
+                if followed.tracker.disappeared(context, now) {
+                    followed.turned.get_or_insert(now);
+                }
+            }
             self.outbox.forget(context);
             self.deck.logger().info(format!(
                 "{} key disappeared ({} live)",
@@ -1047,13 +1321,29 @@ impl Plugin {
                 "switchable_devices": self.profiles.switchable(),
             },
             "installed_decks": self.profiles.installed(),
+            "deck_pages": self
+                .profiles
+                .page_views()
+                .iter()
+                .map(|(device, view)| json!({
+                    "device": device,
+                    "name": self.device_names.get(device),
+                    "pages": view.names.len(),
+                    "names": view.names,
+                }))
+                .collect::<Vec<_>>(),
             "passphrase_source": self.passphrase_source(),
+            "remote": self.settings.is_remote(),
         })
+    }
+
+    fn reads_local_passphrase(&self) -> bool {
+        self.settings.passphrase_from_game && !self.settings.is_remote()
     }
 
     fn passphrase_source(&self) -> serde_json::Value {
         match (&self.game_passphrase, &self.settings.passphrase) {
-            (Some(found), _) if self.settings.passphrase_from_game => {
+            (Some(found), _) if self.reads_local_passphrase() => {
                 json!({ "game": found.channel })
             }
             (_, Some(_)) => json!("manual"),
@@ -1082,7 +1372,8 @@ impl Plugin {
         self.raw_globals = payload.as_object().cloned().unwrap_or_default();
         let source_before = self.passphrase_source();
         let first = !self.settings_received;
-        let from_game_before = self.settings.passphrase_from_game;
+        let read_local_before = self.reads_local_passphrase();
+        let was_remote = self.settings.is_remote();
         let (settings, complaints) = GlobalSettings::parse(payload);
         for complaint in complaints {
             self.deck.logger().warn(complaint);
@@ -1171,16 +1462,23 @@ impl Plugin {
         self.profiles.set_installed(installed);
         self.profiles.take_installed_change();
 
-        let addr = settings.addr();
-        let changed = addr != self.settings.addr();
         self.settings = settings;
         self.settings_received = true;
+        let remote = self.settings.is_remote();
+        self.tick.set_remote(remote);
         if unrecorded {
             self.write_installed();
         }
 
-        if self.settings.passphrase_from_game {
-            if (first || !from_game_before) && !self.process.has_exited() {
+        if remote {
+            self.launching_until = None;
+            self.pending_launch = false;
+            self.game.end_launch();
+        }
+        if self.reads_local_passphrase() {
+            let turned_on = (first || !read_local_before) && !self.process.has_exited();
+            if was_remote || turned_on {
+                self.retarget_after_lookup |= was_remote;
                 self.request_lookup(false);
                 if self.game.status() == sc_telemetry_client::ConnectionStatus::Unauthenticated {
                     self.passphrase_poll = Some(tokio::time::Instant::now() + PASSPHRASE_POLL);
@@ -1191,9 +1489,11 @@ impl Plugin {
             self.last_miss = None;
             self.passphrase_poll = None;
             self.watched = None;
+            self.lookup_queued = false;
+            self.retarget_after_lookup = false;
         }
-        self.apply_passphrase();
-        if self.passphrase_source() != source_before {
+        self.apply_target();
+        if self.passphrase_source() != source_before || remote != was_remote {
             self.push_to_inspectors();
         }
 
@@ -1204,12 +1504,6 @@ impl Plugin {
             self.sync_lock();
         }
 
-        if changed {
-            self.deck
-                .logger()
-                .info(format!("telemetry endpoint is now {addr}"));
-            self.game.set_addr(addr, self.deck.logger());
-        }
         if std::mem::take(&mut self.pending_launch) {
             self.start_launch();
         }
@@ -1231,16 +1525,7 @@ impl Plugin {
         let app_check = effect.uses_app_check();
 
         let game_press = (kind == ActionKind::Status).then(|| GameKeyPress::of(settings));
-        let press = if game_press == Some(GameKeyPress::Reconnect) {
-            PressAction::Nothing
-        } else if matches!(
-            kind,
-            ActionKind::Gauge | ActionKind::Boost | ActionKind::Annunciator | ActionKind::Status
-        ) {
-            PressSettings::from_settings(settings).action()
-        } else {
-            PressAction::Nothing
-        };
+        let press = remote::own_press(&kind, settings);
 
         if self.demo.is_some()
             && (matches!(kind, ActionKind::Trigger | ActionKind::StateToggle)
@@ -1249,6 +1534,14 @@ impl Plugin {
             if app_check {
                 self.deck.show_ok(context);
             }
+            return;
+        }
+
+        if self.shortcut_blocked(&press) {
+            self.deck.logger().debug(|| {
+                format!("shortcut on {context} blocked: the game is on another computer: INOP")
+            });
+            self.tick.note_inop(context);
             return;
         }
 
@@ -1411,7 +1704,7 @@ impl Plugin {
             .navigate(&device, target, tokio::time::Instant::now())
         {
             Some(switch) => {
-                self.send_switch(&switch);
+                self.send_switch(&switch, Asked::Key(context.to_owned()));
                 self.tick.set_pages(self.profiles.page_views());
             }
             None => self
@@ -1575,7 +1868,7 @@ impl Plugin {
                 let hint = sc_telemetry_client::PASSPHRASE_HINT;
                 self.deck.logger().warn(hint);
                 self.deck.logger().set_last_error(Some(hint.to_owned()));
-                if self.settings.passphrase_from_game && !self.process.has_exited() {
+                if self.reads_local_passphrase() && !self.process.has_exited() {
                     self.request_lookup(false);
                     self.passphrase_poll = Some(tokio::time::Instant::now() + PASSPHRASE_POLL);
                 }
@@ -1585,14 +1878,14 @@ impl Plugin {
                 self.launching_until = None;
                 self.deck
                     .logger()
-                    .info(format!("connected to the game at {}", self.settings.addr()));
+                    .info(format!("connected to the game at {}", self.game.addr()));
                 self.deck.logger().set_last_error(None);
                 self.last_disconnect = None;
             }
             Status::Connecting => self
                 .deck
                 .logger()
-                .debug(|| format!("dialling {}", self.settings.addr())),
+                .debug(|| format!("dialling {}", self.game.addr())),
             Status::Stale => self
                 .deck
                 .logger()
@@ -1628,7 +1921,8 @@ impl Plugin {
     }
 
     fn on_application_launch(&mut self, application: &str) {
-        if self.process.launched(application) != Some(Edge::Launched) {
+        let edge = self.process.launched(application);
+        if edge != Some(Edge::Launched) || self.settings.is_remote() {
             return;
         }
         if self.settings_received {
@@ -1642,7 +1936,11 @@ impl Plugin {
         self.deck.logger().info("Star Citizen started");
         let deadline = tokio::time::Instant::now() + self.launch_window;
         self.launching_until = Some(deadline);
-        self.game.relaunch(deadline, self.deck.logger());
+        if self.retarget_after_lookup {
+            self.game.expect_launch(deadline);
+        } else {
+            self.game.relaunch(deadline, self.deck.logger());
+        }
 
         let plan = self.profiles.launch_switches();
         for device in plan.not_installed {
@@ -1660,10 +1958,10 @@ impl Plugin {
             ));
         }
         for switch in &plan.switches {
-            self.send_switch(switch);
+            self.send_switch(switch, Asked::Plugin);
         }
 
-        if self.settings.passphrase_from_game {
+        if self.reads_local_passphrase() {
             self.request_lookup(false);
         }
     }
@@ -1720,7 +2018,7 @@ impl Plugin {
 
     fn on_lookup(&mut self, outcome: Lookup) {
         self.lookup_running = false;
-        if !self.settings.passphrase_from_game {
+        if !self.reads_local_passphrase() {
             self.lookup_queued = false;
             return;
         }
@@ -1745,7 +2043,7 @@ impl Plugin {
                 }
                 self.last_miss = None;
                 self.game_passphrase = Some(found);
-                self.apply_passphrase();
+                self.apply_target();
                 if new {
                     self.push_to_inspectors();
                 }
@@ -1754,6 +2052,11 @@ impl Plugin {
         }
         if std::mem::take(&mut self.lookup_queued) {
             self.request_lookup(false);
+        } else if std::mem::take(&mut self.retarget_after_lookup) {
+            self.apply_target();
+            if self.launching_until.is_some() {
+                self.game.start();
+            }
         }
     }
 
@@ -1771,19 +2074,62 @@ impl Plugin {
     }
 
     fn on_application_exit(&mut self, application: &str) {
+        if !crate::game_process::is_game(application) {
+            return;
+        }
         if self.process.terminated(application) == Some(Edge::Exited) {
             self.passphrase_poll = None;
             self.pending_launch = false;
         }
+        if self.settings.is_remote() {
+            return;
+        }
+        self.release_decks();
     }
 
-    fn apply_passphrase(&mut self) {
+    fn release_decks(&mut self) {
+        let released = self.profiles.release();
+        self.send_back(released);
+    }
+
+    fn send_back(&mut self, released: Vec<String>) {
+        if released.is_empty() {
+            return;
+        }
+        self.deck.logger().info(format!(
+            "Star Citizen exited; returning {} deck(s) to their previous profile",
+            released.len()
+        ));
+        for device in released {
+            self.page_trackers.remove(&device);
+            self.deck.send(Outbound::SwitchToProfile {
+                context: self.args.plugin_uuid.clone(), // clone: each message owns its context
+                device,
+                payload: SwitchToProfilePayload {
+                    profile: None,
+                    page: None,
+                },
+            });
+        }
+        self.tick.set_pages(self.profiles.page_views());
+    }
+
+    fn apply_target(&mut self) {
+        if self.retarget_after_lookup {
+            return;
+        }
         // clone: the supervisor keeps its own copy to dial with
         let passphrase = match &self.game_passphrase {
-            Some(found) if self.settings.passphrase_from_game => Some(found.passphrase.clone()),
+            Some(found) if self.reads_local_passphrase() => Some(found.passphrase.clone()),
             _ => self.settings.passphrase.clone(),
         };
-        self.game.set_passphrase(passphrase, self.deck.logger());
+        let addr = self.settings.addr();
+        if addr != self.game.addr() {
+            self.deck
+                .logger()
+                .info(format!("telemetry endpoint is now {addr}"));
+        }
+        self.game.set_target(addr, passphrase, self.deck.logger());
     }
 
     fn write_installed(&mut self) {
@@ -1911,5 +2257,113 @@ mod tests {
             rx.try_recv().expect("setTitle"),
             Outbound::clear_title("ctx")
         );
+    }
+
+    fn plugin() -> Plugin {
+        let args = PluginArgs {
+            port: 1,
+            plugin_uuid: "plugin".to_owned(),
+            register_event: "registerPlugin".to_owned(),
+            info: "{}".to_owned(),
+        };
+        let logger = Arc::new(Logger::new(unbounded_channel().0));
+        Plugin::new(args, DeckHandle::new(unbounded_channel().0, logger))
+            .with_game_root(std::env::temp_dir().join("stardeck-tests-no-game"))
+    }
+
+    fn found() -> Lookup {
+        Lookup::Done {
+            result: Ok(Found {
+                passphrase: sc_telemetry_client::Passphrase::parse("local-words-here")
+                    .expect("valid")
+                    .expect("not empty"),
+                channel: "LIVE".to_owned(),
+                file: PathBuf::from("attributes.xml"),
+                modified: None,
+            }),
+            watched: Some((PathBuf::from("attributes.xml"), SystemTime::UNIX_EPOCH)),
+        }
+    }
+
+    fn game_at(host: &str) -> Settings {
+        json!({
+            "host": host,
+            "port": 1,
+            "remote_enabled": true,
+            "passphrase": "typed-words-here",
+            "passphrase_from_game": true,
+        })
+    }
+
+    const REMOTE: &str = "192.0.2.1";
+
+    #[tokio::test]
+    async fn a_lookup_that_finishes_after_remote_turns_on_is_dropped() {
+        let mut plugin = plugin();
+        plugin.on_global_settings(&game_at("127.0.0.1"));
+        plugin.request_lookup(false);
+        assert!(plugin.lookup_running && plugin.lookup_queued);
+
+        plugin.on_global_settings(&game_at(REMOTE));
+        assert!(!plugin.lookup_queued);
+        plugin.on_lookup(found());
+
+        assert!(!plugin.lookup_running);
+        assert!(plugin.game_passphrase.is_none());
+        assert!(plugin.watched.is_none());
+        assert_eq!(plugin.passphrase_source(), json!("manual"));
+        assert_eq!(plugin.game.addr(), "192.0.2.1:1");
+    }
+
+    #[tokio::test]
+    async fn leaving_a_remote_game_moves_the_link_only_after_the_lookup() {
+        let mut plugin = plugin();
+        plugin.on_global_settings(&game_at("127.0.0.1"));
+        plugin.on_global_settings(&game_at(REMOTE));
+        plugin.on_global_settings(&game_at("127.0.0.1"));
+        plugin.on_global_settings(&game_at("127.0.0.1"));
+        assert_eq!(plugin.game.addr(), "192.0.2.1:1");
+
+        assert!(plugin.lookup_queued, "the first lookup is still running");
+        plugin.on_lookup(Lookup::Unchanged);
+        assert_eq!(plugin.game.addr(), "192.0.2.1:1");
+
+        plugin.on_lookup(found());
+        assert_eq!(plugin.game.addr(), "127.0.0.1:1");
+        assert_eq!(plugin.passphrase_source(), json!({ "game": "LIVE" }));
+    }
+
+    #[tokio::test]
+    async fn a_local_start_does_not_redial_the_remote_game_just_left() {
+        let mut plugin = plugin();
+        plugin.on_global_settings(&game_at("0.0.0.0"));
+        plugin.start_game_task();
+        plugin.on_global_settings(&game_at("127.0.0.1"));
+        assert!(!plugin.game.take_restarted());
+
+        plugin.on_application_launch("StarCitizen.exe");
+        assert!(plugin.launching_until.is_some());
+        assert!(!plugin.game.take_restarted(), "the lookup is still running");
+        assert_eq!(plugin.game.addr(), "0.0.0.0:1");
+
+        plugin.on_lookup(Lookup::Unchanged);
+        plugin.on_lookup(found());
+        assert!(plugin.game.take_restarted());
+        assert_eq!(plugin.game.addr(), "127.0.0.1:1");
+    }
+
+    #[tokio::test]
+    async fn a_local_start_before_any_key_connects_once_the_lookup_ends() {
+        let mut plugin = plugin();
+        plugin.on_global_settings(&game_at("0.0.0.0"));
+        plugin.on_global_settings(&game_at("127.0.0.1"));
+
+        plugin.on_application_launch("StarCitizen.exe");
+        assert!(!plugin.game.is_running());
+
+        plugin.on_lookup(Lookup::Unchanged);
+        plugin.on_lookup(found());
+        assert!(plugin.game.is_running());
+        assert_eq!(plugin.game.addr(), "127.0.0.1:1");
     }
 }

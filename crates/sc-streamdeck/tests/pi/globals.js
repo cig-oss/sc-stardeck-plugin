@@ -18,7 +18,35 @@ if (!dir) {
 }
 
 const TRIGGER = 'com.cloudimperiumgames.stardeck.trigger';
+const PAGE_NAV = 'com.cloudimperiumgames.stardeck.page-nav';
+const GAUGE = 'com.cloudimperiumgames.stardeck.gauge';
+
+// Kept valid JSON: pi_globals.rs holds the plugin's own parser to the same two lists.
+const GOOD_HOSTS = [
+  "192.168.1.20", "GAMING-PC", "game.lan", "gaming_pc", "game.lan.", "localhost",
+  "::", "::1", "[::1]", "fe80::1", "[fe80::1]", "fe80::1%eth0", "1:2:3:4:5:6:7::",
+  "1:2:3:4:5:6:7:8", "::ffff:192.168.1.20"
+];
+const BAD_HOSTS = [
+  "http://x", "a/b", "a b", "192.168.1.20:2942", "game.lan:2942", "[::1]:2942",
+  "[GAMING-PC]", "[::1", "fe80::1%", "1:2:3", "1::2::3", ":::", "1:2:3:4:5:6:7:8:9",
+  "1:2:3:4:5:6:7:8::", "12345::1", "192.168.1.20::", "::ffff:192.168.1.256", "caf\u00e9"
+];
 const PAGES = ['Flight', 'Ship', 'Ship Weapons', 'Ship IFCS', 'On Foot', 'Social', 'Mining', 'Salvage', 'Scanning'];
+
+const ADDED = ['added:1', 'added:2', 'added:3', 'added:4', 'added:5'];
+const ADDED_LABELS = ['Your page 1', 'Your page 2', 'Your page 3', 'Your page 4', 'Your page 5'];
+
+const DECKS = [
+  { id: 'DECK-XL', name: 'Desk XL', type: 13 },
+  { id: 'DECK-G', name: 'Galleon', type: 12 },
+  { id: 'DECK-P', name: 'Desk +', type: 7 },
+];
+const DECK_PAGES = [
+  { device: 'DECK-P', name: 'Desk +', names: ['Flight', 'On Foot', 'Mining', 'Salvage', 'Scanning'] },
+  { device: 'DECK-G', name: 'Galleon', names: PAGES.filter((page) => !['Ship Weapons', 'Ship IFCS'].includes(page)) },
+  { device: 'DECK-XL', name: 'Desk XL', names: PAGES },
+].map((deck) => ({ ...deck, pages: deck.names.length }));
 
 // [id, setting, "Same as" label or '', default], as pi.html declares each page row.
 const PAGE_ROWS = [
@@ -76,7 +104,7 @@ function optionOf(value) {
 }
 
 function selectOf(id, key, values, extra) {
-  const node = element('select', id, Object.assign({ 'data-global': key }, extra || {}));
+  const node = element('select', id, Object.assign(key ? { 'data-global': key } : {}, extra || {}));
   for (const value of values) {
     node.appendChild(optionOf(value));
   }
@@ -92,9 +120,64 @@ function numberOf(id, key, min, max, step) {
   return node;
 }
 
+function hiddenHint(id) {
+  const node = element('p', id);
+  node.hidden = true;
+  return node;
+}
+
+function remoteOnly(id) {
+  const node = element('p', id, { 'data-remote-only': '' });
+  node.hidden = true;
+  return node;
+}
+
 function buildDocument() {
   const root = new Element('#document');
   root.appendChild(element('section', null, { 'data-action': TRIGGER }));
+  const gauge = element('section', null, { 'data-action': GAUGE });
+  gauge.appendChild(
+    selectOf('gauge-press-kind', undefined, ['', 'game', 'keys'], { 'data-setting': 'press_kind' })
+  );
+  const shortcut = element('div', 'shortcut', { 'data-show-when': 'press_kind=keys' });
+  shortcut.appendChild(remoteOnly('shortcut-remote'));
+  gauge.appendChild(shortcut);
+  root.appendChild(gauge);
+
+  const connection = element('div', 'global-connection');
+  const remote = element('input', 'global-remote', {
+    'data-global': 'remote_enabled',
+    'data-type': 'bool',
+  });
+  remote.type = 'checkbox';
+  connection.appendChild(remote);
+  const whileTicked = element('div', 'global-remote-setup', {
+    'data-global-show-when': 'remote_enabled=true',
+  });
+  whileTicked.hidden = true;
+  const host = element('input', 'global-host', { 'data-global': 'host', 'data-type': 'host' });
+  host.type = 'text';
+  whileTicked.appendChild(host);
+  whileTicked.appendChild(element('p', 'global-host-error'));
+  connection.appendChild(whileTicked);
+  const port = numberOf('global-port', 'port', 1, 65535, 1);
+  port.dataset.whole = '';
+  port.dataset.default = '2942';
+  connection.appendChild(port);
+  root.appendChild(connection);
+
+  const nav = element('section', null, { 'data-action': PAGE_NAV });
+  const kind = element('select', 'nav-kind', { 'data-setting': 'nav_kind' });
+  kind.appendChild(optionOf(''));
+  kind.appendChild(optionOf('next'));
+  nav.appendChild(kind);
+  const page = element('input', 'nav-page', { 'data-setting': 'nav_page' });
+  page.type = 'number';
+  nav.appendChild(page);
+  const tabOnly = element('div', null, { 'data-show-when': 'nav_kind=' });
+  tabOnly.appendChild(hiddenHint('nav-page-hint'));
+  nav.appendChild(tabOnly);
+  root.appendChild(nav);
 
   const panel = element('div', 'global-profiles');
   panel.appendChild(
@@ -104,6 +187,7 @@ function buildDocument() {
     panel.appendChild(
       element('select', id, { 'data-global': key, 'data-pages': same, 'data-default': fallback })
     );
+    panel.appendChild(hiddenHint(id + '-added'));
   }
   panel.appendChild(
     selectOf('global-submodes-crew', 'profile_submodes_from_crew', ['true', 'false'], {
@@ -128,6 +212,7 @@ function buildDocument() {
   });
   launch.type = 'checkbox';
   panel.appendChild(launch);
+  panel.appendChild(remoteOnly('global-profile-on-launch-remote'));
   const fromGame = element('input', 'global-passphrase-from-game', {
     'data-global': 'passphrase_from_game',
     'data-type': 'bool',
@@ -135,6 +220,7 @@ function buildDocument() {
   });
   fromGame.type = 'checkbox';
   panel.appendChild(fromGame);
+  panel.appendChild(remoteOnly('global-passphrase-from-game-remote'));
   panel.appendChild(element('p', 'global-passphrase-source'));
   panel.appendChild(element('button', 'global-profiles-reset'));
   root.appendChild(panel);
@@ -156,7 +242,8 @@ function buildDocument() {
 }
 
 /// A connected inspector that has received `globals`, with `devices` in its registration info.
-function open(globals, devices) {
+/// A null `globals` leaves it waiting for them.
+function open(globals, devices, action = TRIGGER, settings = {}, device) {
   const document = buildDocument();
   const sent = [];
   let socket = null;
@@ -185,16 +272,27 @@ function open(globals, devices) {
     'PI-UUID',
     'registerPropertyInspector',
     JSON.stringify({ devices: devices || [] }),
-    JSON.stringify({ action: TRIGGER, payload: { settings: {} } })
+    JSON.stringify({ action, device, payload: { settings } })
   );
   socket.onopen();
-  socket.onmessage({
-    data: JSON.stringify({ event: 'didReceiveGlobalSettings', payload: { settings: globals } }),
-  });
+  const globalsChanged = (next) =>
+    socket.onmessage({
+      data: JSON.stringify({ event: 'didReceiveGlobalSettings', payload: { settings: next } }),
+    });
+  if (globals !== null) {
+    globalsChanged(globals);
+  }
 
   const get = (id) => document.getElementById(id);
   return {
     get,
+    globalsChanged,
+    settingsChanged(next) {
+      socket.onmessage({
+        data: JSON.stringify({ event: 'didReceiveSettings', payload: { settings: next } }),
+      });
+    },
+    hostProblem: (text) => context.hostProblem(text),
     values: (id) => get(id).options.map((item) => item.value),
     labels: (id) => get(id).options.map((item) => item.textContent),
     change(id, value) {
@@ -206,6 +304,7 @@ function open(globals, devices) {
         data: JSON.stringify({ event: 'sendToPropertyInspector', payload }),
       });
     },
+    savedSettings: () => sent.filter((message) => message.event === 'setSettings').pop().payload,
     saves: () => sent.filter((message) => message.event === 'setGlobalSettings').length,
     saved() {
       const last = sent.filter((message) => message.event === 'setGlobalSettings').pop();
@@ -216,10 +315,17 @@ function open(globals, devices) {
 }
 
 const tests = {
-  "every page row lists the shipped pages, its fallback and Don't switch"() {
+  "every page row lists the shipped pages, the added ones, its fallback and Don't switch"() {
     const pi = open({});
-    assert.deepStrictEqual(pi.values('global-flight-page'), [...PAGES, 'none']);
-    assert.deepStrictEqual(pi.values('global-space-page'), [...PAGES, 'same', 'none']);
+    for (const [id, , same] of PAGE_ROWS) {
+      const expected = [...PAGES, ...ADDED, ...(same ? ['same'] : []), 'none'];
+      assert.deepStrictEqual(pi.values(id), expected, id);
+      assert.deepStrictEqual(
+        pi.labels(id).slice(PAGES.length, PAGES.length + ADDED.length),
+        ADDED_LABELS,
+        id
+      );
+    }
     assert.deepStrictEqual(pi.labels('global-eva-page').slice(-2), ['Same as on foot', "Don't switch"]);
     assert.deepStrictEqual(pi.labels('global-crew-page').slice(-2), ['Same as pilot seat', "Don't switch"]);
   },
@@ -240,6 +346,162 @@ const tests = {
     pi.change('global-manual', 'hold');
     assert.strictEqual(pi.saved().profile_flight_page, 'Cockpit', 'saving another row kept the name');
     assert.strictEqual(pi.saved().profile_manual, 'hold');
+  },
+
+  'a stored added page shows on every row, never as custom, and is kept and saved'() {
+    for (const [id, key] of PAGE_ROWS) {
+      const pi = open({ [key]: 'added:2' });
+      assert.strictEqual(pi.get(id).value, 'added:2', id);
+      assert.ok(!pi.labels(id).some((label) => label.endsWith('(custom)')), id);
+      pi.change('global-manual', 'hold');
+      assert.strictEqual(pi.saved()[key], 'added:2', id);
+      pi.change(id, 'added:5');
+      assert.strictEqual(pi.saved()[key], 'added:5', id);
+    }
+  },
+
+  'an added page the plugin does not know shows as the default'() {
+    for (const value of ['added:0', 'added:6', 'added:', 'added:one']) {
+      const pi = open({ profile_on_foot_page: value, profile_eva_page: value });
+      assert.strictEqual(pi.get('global-on-foot-page').value, 'On Foot', value);
+      assert.strictEqual(pi.get('global-eva-page').value, 'same', value);
+      assert.ok(!pi.labels('global-on-foot-page').some((label) => label.endsWith('(custom)')), value);
+    }
+  },
+
+  'an unreadable crew page counts as unset in the crew and gunner rows'() {
+    const values = (globals) => {
+      const pi = open(Object.assign({ profile_crew_page: 'added:6' }, globals));
+      return [pi.get('global-crew-page').value, pi.get('global-gunner-page').value];
+    };
+    assert.deepStrictEqual(values({}), ['Ship', 'Ship Weapons']);
+    assert.deepStrictEqual(values({ profile_flight_when: 'seat' }), ['same', 'same']);
+    assert.deepStrictEqual(values({ profile_crew_page: 'added:5' }), ['added:5', 'same']);
+    assert.deepStrictEqual(values({ profile_crew_page: 'Ship', profile_gunner_page: 'added:6' }), ['Ship', 'same']);
+  },
+
+  'a row set to an added page says which page it opens on each deck'() {
+    const pi = open({ profile_on_foot_page: 'added:1' }, DECKS);
+    const line = pi.get('global-on-foot-page-added');
+    assert.strictEqual(line.hidden, true, 'no counts have arrived');
+    pi.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.strictEqual(line.hidden, false);
+    assert.strictEqual(
+      line.textContent,
+      'Opens page 10 on Desk XL, page 8 on Galleon and page 6 on Desk +. A deck without that page opens On Foot.'
+    );
+    assert.strictEqual(pi.get('global-flight-page-added').hidden, true, 'an official row has no line');
+    pi.change('global-on-foot-page', 'Social');
+    assert.strictEqual(line.hidden, true);
+    pi.change('global-on-foot-page', 'added:3');
+    assert.match(line.textContent, /^Opens page 10 on Galleon and page 8 on Desk \+\. /);
+    pi.get('global-profiles-reset').dispatch('click');
+    assert.strictEqual(line.hidden, true, 'after Reset');
+  },
+
+  'a page past the tenth is not promised'() {
+    const pi = open({ profile_flight_page: 'added:2', profile_mining_page: 'added:5' }, DECKS);
+    pi.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.strictEqual(
+      pi.get('global-flight-page-added').textContent,
+      'Opens page 9 on Galleon and page 7 on Desk +. There is no room for it on Desk XL. '
+        + 'A deck without that page opens Flight.'
+    );
+    assert.strictEqual(
+      pi.get('global-mining-page-added').textContent,
+      'Opens page 10 on Desk +. There is no room for it on Desk XL and Galleon. '
+        + 'A deck without that page opens Mining.'
+    );
+  },
+
+  'the line leaves out a deck that is unticked, detached or without a StarDeck profile'() {
+    const pi = open({ profile_on_foot_page: 'added:1', profile_decks_off: ['DECK-G'] }, DECKS);
+    const line = pi.get('global-on-foot-page-added');
+    pi.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.match(line.textContent, /^Opens page 10 on Desk XL and page 6 on Desk \+\. /);
+
+    const ticks = pi.get('global-decks').querySelectorAll('input[data-device]');
+    ticks[0].checked = false;
+    ticks[0].dispatch('change');
+    assert.match(line.textContent, /^Opens page 6 on Desk \+\. /);
+
+    pi.plugin({ source: 'none', deck_pages: [DECK_PAGES[1], DECK_PAGES[2]] });
+    assert.strictEqual(line.hidden, true, 'only unticked decks are left');
+    assert.strictEqual(line.textContent, '');
+  },
+
+  'a deck attached after the inspector opened joins the line'() {
+    const pi = open({ profile_on_foot_page: 'added:1' }, [DECKS[2]]);
+    const line = pi.get('global-on-foot-page-added');
+    pi.plugin({ source: 'none', deck_pages: [DECK_PAGES[0]] });
+    assert.match(line.textContent, /^Opens page 6 on Desk \+\. /);
+    pi.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.match(line.textContent, /^Opens page 6 on Desk \+, page 8 on Galleon and page 10 on Desk XL\. /);
+    pi.plugin({ source: 'none', deck_pages: [DECK_PAGES[2]] });
+    assert.match(line.textContent, /^Opens page 10 on Desk XL\. /);
+  },
+
+  'the fallback follows the crew row where a deck lacks Ship Weapons'() {
+    const gunner = (crew, deck) => {
+      const pi = open({ profile_gunner_page: 'added:1', profile_crew_page: crew }, DECKS);
+      pi.plugin({ source: 'none', deck_pages: [deck] });
+      return pi.get('global-gunner-page-added').textContent.replace(/^Opens [^.]*\. A deck without that page /, '');
+    };
+    const [plus, galleon, xl] = DECK_PAGES;
+    assert.strictEqual(gunner('Ship', xl), 'opens Ship Weapons.');
+    assert.strictEqual(gunner('Ship', galleon), 'opens Ship.');
+    assert.strictEqual(gunner('social ', galleon), 'opens Social.');
+    assert.strictEqual(gunner('same', plus), 'opens Flight.');
+    assert.strictEqual(gunner('none', galleon), 'stays on its current page.');
+    assert.strictEqual(gunner('added:2', galleon), "opens the crew seat's page.");
+    assert.strictEqual(gunner('added:1', plus), 'stays on its current page.');
+  },
+
+  'each row names its own fallback'() {
+    const same = (page) => ' A deck without that page opens ' + page + '.';
+    const fallbacks = {
+      'global-flight-page': same('Flight'),
+      'global-space-page': same('Flight'),
+      'global-crew-page':
+        ' Without that page, Desk XL and Galleon open Ship.'
+        + ' Without that page, Desk + stays on its current page.',
+      'global-gunner-page':
+        ' Without that page, Desk XL opens Ship Weapons. Without that page, Galleon opens Ship.'
+        + ' Without that page, Desk + stays on its current page.',
+      'global-on-foot-page': same('On Foot'),
+      'global-eva-page': same('On Foot'),
+      'global-mining-page': same('Mining'),
+      'global-salvage-page': same('Salvage'),
+      'global-scanning-page': same('Scanning'),
+    };
+    const globals = Object.fromEntries(PAGE_ROWS.map(([, key]) => [key, 'added:1']));
+    const pi = open(globals, DECKS);
+    pi.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    for (const [id] of PAGE_ROWS) {
+      const text = pi.get(id + '-added').textContent;
+      assert.ok(text.endsWith('on Desk +.' + fallbacks[id]), id + ': ' + text);
+    }
+  },
+
+  "the page tab hint gives the first added page of the key's own deck"() {
+    const onDeck = (device, kind) =>
+      open({}, DECKS, PAGE_NAV, kind ? { nav_kind: kind } : {}, device);
+    const pi = onDeck('DECK-G');
+    const hint = pi.get('nav-page-hint');
+    assert.strictEqual(hint.hidden, true, 'no counts have arrived');
+    pi.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.strictEqual(hint.hidden, false);
+    assert.strictEqual(hint.textContent, 'Pages you add start at 8 on this deck.');
+    pi.plugin({ source: 'none', deck_pages: [DECK_PAGES[0]] });
+    assert.strictEqual(hint.hidden, true, 'the deck is gone');
+
+    const next = onDeck('DECK-G', 'next');
+    next.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.strictEqual(next.get('nav-page-hint').parentNode.hidden, true, 'only a page tab shows it');
+
+    const unknown = onDeck(undefined);
+    unknown.plugin({ source: 'none', deck_pages: DECK_PAGES });
+    assert.strictEqual(unknown.get('nav-page-hint').hidden, true);
   },
 
   'choosing a page row saves its value'() {
@@ -439,7 +701,7 @@ tests['the source hint names the channel']= function () {
   assert.strictEqual(hint.textContent, 'Using the passphrase from the game (LIVE).');
   pi.plugin({ source: 'none', passphrase_source: 'manual' });
   assert.strictEqual(hint.hidden, false);
-  assert.strictEqual(hint.textContent, 'Game profile not found; using the passphrase below.');
+  assert.strictEqual(hint.textContent, 'Game profile not found; using the passphrase above.');
   pi.get('global-passphrase-from-game').checked = false;
   pi.plugin({ source: 'none', passphrase_source: 'manual' });
   assert.strictEqual(hint.hidden, true);
@@ -454,6 +716,175 @@ tests['the launch checkbox saves a boolean and defaults on']= function () {
   pi.get('global-profile-on-launch').checked = false;
   pi.get('global-profile-on-launch').dispatch('change');
   assert.strictEqual(pi.saved().profile_on_launch, false);
+};
+
+tests['a host is an address or a computer name']= function () {
+  const pi = open({});
+  for (const good of GOOD_HOSTS) {
+    assert.strictEqual(pi.hostProblem(good), null, good);
+  }
+  for (const bad of BAD_HOSTS) {
+    assert.strictEqual(typeof pi.hostProblem(bad), 'string', bad + ' was accepted');
+  }
+};
+
+tests['a bad host is not saved and the row says why']= function () {
+  const pi = open({ remote_enabled: true, host: '192.168.1.20' });
+  const error = pi.get('global-host-error');
+  assert.strictEqual(pi.get('global-host').value, '192.168.1.20');
+  assert.strictEqual(error.hidden, true);
+  const before = pi.saves();
+  for (const bad of ['http://game.lan', '192.168.1.20:2942']) {
+    pi.change('global-host', bad);
+    assert.strictEqual(pi.saves(), before, bad + ' was saved');
+    assert.strictEqual(error.hidden, false);
+    assert.notStrictEqual(error.textContent, '');
+  }
+  pi.change('global-port', '2943');
+  assert.strictEqual(pi.saved().host, '192.168.1.20', 'a later save keeps the last good host');
+  pi.change('global-host', ' GAMING-PC ');
+  assert.strictEqual(pi.saved().host, 'GAMING-PC');
+  assert.strictEqual(pi.get('global-host').value, 'GAMING-PC');
+  assert.strictEqual(error.hidden, true);
+};
+
+tests['a settings event shows the stored host and drops an old complaint']= function () {
+  const pi = open({ remote_enabled: true });
+  pi.change('global-host', 'a b');
+  pi.globalsChanged({ remote_enabled: true, host: 'game.lan' });
+  assert.strictEqual(pi.get('global-host').value, 'game.lan');
+  assert.strictEqual(pi.get('global-host-error').hidden, true);
+  pi.globalsChanged({ remote_enabled: true });
+  assert.strictEqual(pi.get('global-host').value, '');
+  assert.strictEqual(pi.get('global-host-error').hidden, false);
+};
+
+tests['an empty host is deleted and asked for while the box is ticked']= function () {
+  const pi = open({ host: 'game.lan' });
+  const error = pi.get('global-host-error');
+  assert.strictEqual(pi.get('global-remote').checked, false, 'off by default');
+  assert.strictEqual(pi.get('global-remote-setup').hidden, true);
+  pi.get('global-remote').checked = true;
+  pi.get('global-remote').dispatch('change');
+  assert.strictEqual(pi.saved().remote_enabled, true);
+  assert.strictEqual(pi.get('global-remote-setup').hidden, false);
+  assert.strictEqual(error.hidden, true);
+  pi.change('global-host', '');
+  assert.ok(!('host' in pi.saved()), JSON.stringify(pi.saved()));
+  assert.strictEqual(error.hidden, false);
+  pi.get('global-remote').checked = false;
+  pi.get('global-remote').dispatch('change');
+  assert.strictEqual(pi.saved().remote_enabled, false);
+  assert.strictEqual(error.hidden, true);
+};
+
+tests['a port is a whole number and an emptied one shows the default']= function () {
+  assert.strictEqual(open({}).get('global-port').value, '2942');
+  const pi = open({ port: 2943 });
+  assert.strictEqual(pi.get('global-port').value, '2943');
+  const before = pi.saves();
+  for (const bad of ['0', '65536', '2942.5']) {
+    pi.change('global-port', bad);
+    assert.strictEqual(pi.saves(), before, bad + ' was saved');
+    assert.strictEqual(pi.get('global-port').value, '2943');
+  }
+  pi.change('global-port', '65535');
+  assert.strictEqual(pi.saved().port, 65535);
+  pi.change('global-port', '');
+  assert.ok(!('port' in pi.saved()), JSON.stringify(pi.saved()));
+  assert.strictEqual(pi.get('global-port').value, '2942');
+};
+
+const LOCAL_ONLY = ['global-passphrase-from-game', 'global-profile-on-launch'];
+
+tests['a remote game disables the two local controls and keeps their values']= function () {
+  const globals = { remote_enabled: true, host: 'game.lan', profile_on_launch: false };
+  const pi = open(globals);
+  const disabled = () => LOCAL_ONLY.map((id) => pi.get(id).disabled);
+  const ticked = () => LOCAL_ONLY.map((id) => pi.get(id).checked);
+  const reasons = () => LOCAL_ONLY.map((id) => pi.get(id + '-remote').hidden);
+  assert.deepStrictEqual(disabled(), [false, false], 'local until the plugin says otherwise');
+  assert.deepStrictEqual(reasons(), [true, true]);
+  pi.plugin({ source: 'none', remote: true });
+  assert.deepStrictEqual(disabled(), [true, true]);
+  assert.deepStrictEqual(ticked(), [false, false], 'a control that does nothing looks on');
+  assert.deepStrictEqual(reasons(), [false, false]);
+  pi.globalsChanged(globals);
+  assert.deepStrictEqual(disabled(), [true, true], 'a settings event enabled them');
+  assert.deepStrictEqual(ticked(), [false, false], 'a settings event ticked them');
+  assert.strictEqual(pi.saves(), 0, 'disabling saved something');
+  pi.plugin({ source: 'none', remote: false });
+  assert.deepStrictEqual(disabled(), [false, false]);
+  assert.deepStrictEqual(reasons(), [true, true]);
+  assert.deepStrictEqual(ticked(), [true, false]);
+};
+
+tests['Reset leaves the launch setting alone while the game is remote']= function () {
+  const pi = open({ remote_enabled: true, host: 'game.lan', profile_on_launch: false });
+  pi.plugin({ source: 'none', remote: true });
+  pi.get('global-profiles-reset').dispatch('click');
+  assert.strictEqual(pi.saved().profile_on_launch, false);
+  assert.strictEqual(pi.saved().profile_flight_page, 'Flight');
+  pi.plugin({ source: 'none', remote: false });
+  assert.strictEqual(pi.get('global-profile-on-launch').checked, false);
+  pi.get('global-profiles-reset').dispatch('click');
+  assert.strictEqual(pi.saved().profile_on_launch, true);
+};
+
+tests['a local game does not enable a control before its settings arrive']= function () {
+  const pi = open(null);
+  for (const id of LOCAL_ONLY) {
+    pi.get(id).disabled = true;
+  }
+  pi.plugin({ source: 'none', remote: false });
+  assert.deepStrictEqual(LOCAL_ONLY.map((id) => pi.get(id).disabled), [true, true]);
+};
+
+tests['a remote game hides the profile not found hint']= function () {
+  const pi = open({});
+  const hint = pi.get('global-passphrase-source');
+  pi.plugin({ source: 'none', passphrase_source: 'manual', remote: true });
+  assert.strictEqual(hint.hidden, true);
+  pi.plugin({ source: 'none', passphrase_source: 'manual', remote: false });
+  assert.strictEqual(hint.hidden, false);
+};
+
+tests['a shortcut hint shows only for a shortcut and a remote game']= function () {
+  const pi = open({}, [], GAUGE, { press_kind: 'keys' });
+  const shown = () => !pi.get('shortcut').hidden && !pi.get('shortcut-remote').hidden;
+  assert.strictEqual(shown(), false);
+  pi.plugin({ source: 'none', remote: true });
+  assert.strictEqual(shown(), true);
+  pi.globalsChanged({});
+  pi.settingsChanged({ press_kind: 'keys' });
+  assert.strictEqual(shown(), true, 'a settings event hid it');
+  pi.settingsChanged({ press_kind: 'game' });
+  assert.strictEqual(shown(), false);
+  pi.settingsChanged({ press_kind: 'keys' });
+  pi.plugin({ source: 'none', remote: false });
+  assert.strictEqual(shown(), false);
+};
+
+tests['choosing Nothing for a press is saved, so a leftover shortcut stays off']= function () {
+  const pi = open({}, [], GAUGE, { press_kind: 'keys', press_keys: 'F5' });
+  pi.change('gauge-press-kind', '');
+  assert.strictEqual(pi.savedSettings().press_kind, 'none');
+  assert.strictEqual(pi.savedSettings().press_keys, 'F5', 'the shortcut is kept for later');
+  assert.strictEqual(pi.get('shortcut').hidden, true);
+  pi.settingsChanged({ press_kind: 'none', press_keys: 'F5' });
+  assert.strictEqual(pi.get('gauge-press-kind').value, '');
+  assert.strictEqual(pi.get('shortcut').hidden, true);
+  pi.change('gauge-press-kind', 'keys');
+  assert.strictEqual(pi.savedSettings().press_kind, 'keys');
+  assert.strictEqual(pi.get('shortcut').hidden, false);
+};
+
+tests['a press without a kind shows what the plugin does with it']= function () {
+  const shown = (settings) => open({}, [], GAUGE, settings).get('gauge-press-kind').value;
+  assert.strictEqual(shown({}), '');
+  assert.strictEqual(shown({ press_keys: 'F5' }), 'keys');
+  assert.strictEqual(shown({ press_action: 'v_lights', press_keys: 'F5' }), 'game');
+  assert.strictEqual(open({}, [], GAUGE, { press_keys: 'F5' }).get('shortcut').hidden, false);
 };
 
 let failures = 0;

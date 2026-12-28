@@ -465,7 +465,7 @@ function loadInspector(slot) {
     const win = frame.contentWindow;
     if (!win || typeof win.connectElgatoStreamDeckSocket !== 'function') return;
     const actionInfo = {
-      action: slot.uuid, context: slot.context, device: '',
+      action: slot.uuid, context: slot.context, device: model.info.devices[0].id,
       payload: { settings: slot.settings, coordinates: { column: slot.column, row: slot.row }, controller: slot.controller },
     };
     win.connectElgatoStreamDeckSocket(location.port || '80', slot.context, 'registerPropertyInspector',

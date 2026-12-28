@@ -209,9 +209,8 @@ fn default_label(kind: NavKind, settings: &Json, view: Option<&PageView>) -> Str
             || fallback.to_owned(),
             |view| {
                 #[allow(clippy::cast_possible_truncation)] // a profile has few pages
-                let count = view.names.len() as u8;
-                let offset = if back { count - 1 } else { 1 };
-                page_name((view.current + offset) % count)
+                let last = view.names.len() as u8 - 1;
+                page_name(view.step(back).unwrap_or(if back { last } else { 0 }))
             },
         )
     };
@@ -220,7 +219,9 @@ fn default_label(kind: NavKind, settings: &Json, view: Option<&PageView>) -> Str
         NavKind::Home => "HOME".to_owned(),
         NavKind::Previous => step(true, "PREV"),
         NavKind::Next => step(false, "NEXT"),
-        NavKind::Cycle | NavKind::Current => page_name(view.map_or(0, |view| view.current)),
+        NavKind::Cycle | NavKind::Current => view
+            .map_or(Some(0), |view| view.current)
+            .map_or_else(|| "PAGE".to_owned(), page_name),
     }
 }
 
@@ -247,9 +248,9 @@ pub fn render(
             (kind == NavKind::Home).then(|| (icon_path("home").unwrap_or_default(), false))
         });
     let active = kind == NavKind::Tab
-        && view.is_some_and(|view| {
-            view.current == page_of(settings) || also_lights(settings, view.current)
-        });
+        && view
+            .and_then(|view| view.current)
+            .is_some_and(|page| page == page_of(settings) || also_lights(settings, page));
     let accent = style::color(settings, keys::COLOR, Shade::Role(Role::Accent));
     let face = Face::from_settings(settings, ctx.dead, FaceKind::Drawn);
     let size = label::setting(settings);
@@ -357,10 +358,11 @@ fn draw(
     }
     if let Some(view) = picture.view {
         if !matches!(picture.kind, NavKind::Current | NavKind::Cycle) {
-            let name = view
-                .names
-                .get(usize::from(view.current))
-                .map_or_else(String::new, |name| name.to_uppercase());
+            let name = view.current.map_or_else(String::new, |page| {
+                view.names
+                    .get(usize::from(page))
+                    .map_or_else(|| format!("PAGE {}", page + 1), |name| name.to_uppercase())
+            });
             let fitted = fit(&name, Slot::new(80.0, 13.0, 9.0));
             let width = crate::render::font::width(&fitted.text, fitted.size);
             svg.raw(&format!(
@@ -457,7 +459,10 @@ fn dots(svg: &mut Svg, picture: &Picture<'_>, color: Rgb) {
     let mut x = 72.0 - width / 2.0;
     let y = 127.0;
     for page in 0..count {
-        if page == usize::from(view.current) {
+        if view
+            .current
+            .is_some_and(|current| page == usize::from(current))
+        {
             svg.rect(x - 2.0, y - 2.5, 14.0, 5.0, 2.5, &color.to_string(), 1.0);
             x += 19.0;
         } else {
@@ -496,7 +501,7 @@ mod tests {
 
     const VIEW: PageView = PageView {
         profile: "StarDeck Plus",
-        current: 1,
+        current: Some(1),
         names: &["Flight", "Combat", "On Foot"],
     };
 

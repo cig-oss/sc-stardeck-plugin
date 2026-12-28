@@ -47,6 +47,13 @@ pub fn deck_of(model: &str) -> Option<(u32, u32, u32, u32)> {
     })
 }
 
+/// The grid at the end of a resizable deck's profile name, as in `StarDeck Mobile 8x4`.
+#[must_use]
+pub fn named_grid(profile: &str) -> Option<(u32, u32)> {
+    let (columns, rows) = profile.rsplit(' ').next()?.split_once('x')?;
+    Some((columns.parse().ok()?, rows.parse().ok()?))
+}
+
 /// Columns of the dial grid above the keys; 0 draws the dials as one strip below them.
 #[must_use]
 pub fn dial_grid(model: &str) -> u32 {
@@ -227,6 +234,8 @@ mod tests {
         assert_eq!(deck_of("20GAI9901"), Some((3, 2, 0, 1)));
         assert_eq!(deck_of("20GBJ9901"), Some((4, 2, 0, 9)));
         assert_eq!(deck_of("VSD/WiFi"), Some((5, 3, 0, 3)));
+        assert_eq!(named_grid("StarDeck Mobile 8x4"), Some((8, 4)));
+        assert_eq!(named_grid("StarDeck Plus XL"), None);
     }
 
     #[test]
